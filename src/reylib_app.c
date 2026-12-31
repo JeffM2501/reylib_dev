@@ -1,5 +1,6 @@
 #include "reylib.h"
 #include "reylib_core_data.h"
+#include "reylib_gpu.h"
 #include "platforms/reylib_platform.h"
 
 RLCoreData rlCoreData;
@@ -7,16 +8,23 @@ RLCoreData rlCoreData;
 RLPlatformConfig rlPlatformConfig = { 0 };
 RLPlaformWindowState rlPlatformWindowState = { 0 };
 
-void sdlUpdateKeyboardFrame();
+void rlSdlUpdateKeyboardFrame(void);
 
-static void rlInitCoreData()
+// In nanoseconds, 0 without a limit
+static Uint64 TargetFrameTime = 0;
+static Uint64 NextFrameTime = 0;
+
+static void rlInitCoreData(void)
 {
     rlCoreData.WantClose = false;
 }
 
-void rlInitApp(uint32_t width, uint32_t height, const char* name, uint32_t flags, FrameCallback updateCallback, FrameCallback renderCallback, FrameCallback initCallback, FrameCallback shutdownCallback)
+bool rlInitApp(uint32_t width, uint32_t height, const char* name, uint32_t flags, RLFrameCallback updateCallback, RLFrameCallback renderCallback, RLFrameCallback initCallback, RLFrameCallback shutdownCallback)
 {
     rlInitCoreData();
+
+    // SDL's clock may have started again since the last app
+    NextFrameTime = 0;
 
     rlPlatformConfig.Width = width;
     rlPlatformConfig.Height = height;
@@ -26,87 +34,151 @@ void rlInitApp(uint32_t width, uint32_t height, const char* name, uint32_t flags
     rlPlatformConfig.Shutdown = shutdownCallback;
     rlPlatformConfig.Flags = flags;
 
-    strcpy(rlPlatformConfig.WindowName, name);
+    SDL_strlcpy(rlPlatformConfig.WindowName, name ? name : "", MAX_WINDOW_NAME_SIZE);
 
-
-    SDL_Init(SDL_INIT_VIDEO);
-
-    if (rlPlatformConfig.Render)
+    if (!SDL_Init(SDL_INIT_VIDEO))
     {
-        SDL_EnterAppMainCallbacks(0, NULL, sdlInit, sdlIterate, sdlEvent, sdlShutdown);
-        return;
+        SDL_Log("reylib: could not start SDL: %s", SDL_GetError());
+        rlCoreData.WantClose = true;
+        return false;
     }
 
-    sdlInit(NULL, 0, NULL);
+    if (rlPlatformConfig.Render)
+        return SDL_EnterAppMainCallbacks(0, NULL, rlSdlInit, rlSdlIterate, rlSdlEvent, rlSdlShutdown) == 0;
+
+    // Without a window or device the game loop has nothing to run on
+    if (rlSdlInit(NULL, 0, NULL) != SDL_APP_CONTINUE)
+    {
+        rlCoreData.WantClose = true;
+        return false;
+    }
+
+    return true;
 }
 
-void rlInitAppSimple(uint32_t width, uint32_t height, const char* name, uint32_t flags)
+bool rlInitAppSimple(uint32_t width, uint32_t height, const char* name, uint32_t flags)
 {
-    rlInitApp(width, height, name, flags, NULL, NULL, NULL, NULL);
+    return rlInitApp(width, height, name, flags, NULL, NULL, NULL, NULL);
 }
 
-void rlShutdown()
+void rlShutdown(void)
 {
-    if (rlPlatformWindowState.GameRenderer)
-        SDL_DestroyRenderer(rlPlatformWindowState.GameRenderer);
+    rlShutdownAudio();
+    rlShutdownGamepads();
+    rlSdlShutdownText();
+    rlSdlShutdownMouse();
+    rlShutdownText();
+    rlGpuShutdown();
+
     if (rlPlatformWindowState.GameWindow)
         SDL_DestroyWindow(rlPlatformWindowState.GameWindow);
 
-    rlPlatformWindowState.GameWindow = NULL;
-    rlPlatformWindowState.GameRenderer = NULL;
+    rlSetEventWaiting(false);
+    SDL_zero(rlPlatformWindowState);
 }
 
-void rlBeginFrame()
+void rlBeginFrame(void)
 {
-    // setup default projection matrix
+    // drawing is recorded into the 2D batch, rlEndFrame sends it to the GPU
 }
 
-void ClearEndOffFrameData()
+static void ClearEndOfFrameData(void)
 {
     rlCoreData.WantClose = false;
 
     rlPlatformWindowState.WasWindowMoved = false;
     rlPlatformWindowState.WasWindowResized = false;
 
-    rlPlatformWindowState.MouseDelta.X = 0;
-    rlPlatformWindowState.MouseDelta.Y = 0;
-
-    sdlUpdateKeyboardFrame();
+    rlSdlUpdateKeyboardFrame();
+    rlSdlUpdateMouseFrame();
+    rlSdlUpdateTextFrame();
+    rlSdlUpdateGamepadFrame();
 }
 
-void rlEndFrame()
+void rlSetTargetFPS(uint32_t fps)
 {
-    ClearEndOffFrameData();
+    TargetFrameTime = fps > 0 ? SDL_NS_PER_SECOND / fps : 0;
+    NextFrameTime = 0;
+}
 
-    SDL_RenderPresent(rlPlatformWindowState.GameRenderer);
+void rlWaitTime(double seconds)
+{
+    if (seconds > 0)
+        SDL_DelayPrecise((Uint64)(seconds * SDL_NS_PER_SECOND));
+}
+
+static void WaitForTargetFPS(void)
+{
+    if (TargetFrameTime == 0)
+        return;
+
+    // Counts from when the last frame should have ended, so that small errors do not add up.
+    // After a slow frame it starts again, instead of rushing to catch up.
+    Uint64 now = SDL_GetTicksNS();
+    if (NextFrameTime > now)
+        SDL_DelayPrecise(NextFrameTime - now);
+    else
+        NextFrameTime = now;
+
+    NextFrameTime += TargetFrameTime;
+}
+
+void rlEndFrame(void)
+{
+    ClearEndOfFrameData();
+
+    rlGpuPresent();
+    WaitForTargetFPS();
 
     if (rlPlatformConfig.Render)
         return;
 
+    if (rlPlatformWindowState.IsEventWaiting)
+        SDL_WaitEvent(NULL);
+
     SDL_Event event;
     while (SDL_PollEvent(&event))
     {
-        sdlEvent(NULL, &event);
+        rlSdlEvent(NULL, &event);
     }
     
     // do end frame work (like waiting)
 
+    rlUpdateFrameTime();
+}
+
+void rlUpdateFrameTime(void)
+{
     double now = rlGetTime();
     rlCoreData.DeltaTime = (float)(now - rlCoreData.LastFrameTime);
     rlCoreData.LastFrameTime = now;
+
+    // Follows changes within about half a second, at any frame rate
+    float weight = SDL_min(rlCoreData.DeltaTime * 4, 1.0f);
+    if (rlCoreData.AverageDeltaTime == 0)
+        weight = 1;
+    rlCoreData.AverageDeltaTime += (rlCoreData.DeltaTime - rlCoreData.AverageDeltaTime) * weight;
 }
 
-bool rlWantExit()
+bool rlWantExit(void)
 {
     return rlCoreData.WantClose;
 }
 
-double rlGetTime()
+double rlGetTime(void)
 {
-    return SDL_GetTicks() / 1000.0;
+    return SDL_GetTicksNS() / 1000000000.0;
 }
 
-float rlGetFrameTime()
+float rlGetFrameTime(void)
 {
     return rlCoreData.DeltaTime;
+}
+
+uint32_t rlGetFPS(void)
+{
+    if (rlCoreData.AverageDeltaTime <= 0)
+        return 0;
+
+    return (uint32_t)(1.0f / rlCoreData.AverageDeltaTime + 0.5f);
 }

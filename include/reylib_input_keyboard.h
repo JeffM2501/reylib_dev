@@ -591,25 +591,29 @@ extern "C" {            // Prevents name mangling of functions
         RLVK_ENDCALL = 0x40000122u, /* SDL_SCANCODE_TO_KEYCODE(SDL_SCANCODE_ENDCALL) */
     }RLKeyboardLogicalKey;
 
-    // modifyer keys
-    #define RLKey_MOD_NONE   = 0x0000u , /**< no modifier is applicable. */
-    #define RLKey_MOD_LSHIFT = 0x0001u , /**< the left Shift key is down. */
-    #define RLKey_MOD_RSHIFT = 0x0002u , /**< the right Shift key is down. */
-    #define RLKey_MOD_LCTRL  = 0x0040u , /**< the left Ctrl (Control) key is down. */
-    #define RLKey_MOD_RCTRL  = 0x0080u , /**< the right Ctrl (Control) key is down. */
-    #define RLKey_MOD_LALT   = 0x0100u , /**< the left Alt key is down. */
-    #define RLKey_MOD_RALT   = 0x0200u , /**< the right Alt key is down. */
-    #define RLKey_MOD_LGUI   = 0x0400u , /**< the left GUI key (often the Windows key) is down. */
-    #define RLKey_MOD_RGUI   = 0x0800u , /**< the right GUI key (often the Windows key) is down. */
-    #define RLKey_MOD_NUM    = 0x1000u , /**< the Num Lock key (may be located on an extended keypad) is down. */
-    #define RLKey_MOD_CAPS   = 0x2000u , /**< the Caps Lock key is down. */
-    #define RLKey_MOD_MODE   = 0x4000u , /**< the !AltGr key is down. */
-    #define RLKey_MOD_SCROLL = 0x8000u , /**< the Scroll Lock key is down. */
-    #define RLKey_MOD_CTRL   (RLKey_MOD_LCTRL | RLKey_MOD_RCTRL)   , /**< Any Ctrl key is down. */
-    #define RLKey_MOD_SHIFT  (RLKey_MOD_LSHIFT | RLKey_MOD_RSHIFT) , /**< Any Shift key is down. */
-    #define RLKey_MOD_ALT    (RLKey_MOD_LALT | RLKey_MOD_RALT)     , /**< Any Alt key is down. */
-    #define RLKey_MOD_GUI    (RLKey_MOD_LGUI | RLKey_MOD_RGUI)     , /**< Any GUI key is down. */
+    // modifier keys, combine them with |
+    typedef enum RLKeyModifier
+    {
+        RLKey_MOD_NONE   = 0x0000, /**< no modifier is applicable. */
+        RLKey_MOD_LSHIFT = 0x0001, /**< the left Shift key is down. */
+        RLKey_MOD_RSHIFT = 0x0002, /**< the right Shift key is down. */
+        RLKey_MOD_LCTRL  = 0x0040, /**< the left Ctrl (Control) key is down. */
+        RLKey_MOD_RCTRL  = 0x0080, /**< the right Ctrl (Control) key is down. */
+        RLKey_MOD_LALT   = 0x0100, /**< the left Alt key is down. */
+        RLKey_MOD_RALT   = 0x0200, /**< the right Alt key is down. */
+        RLKey_MOD_LGUI   = 0x0400, /**< the left GUI key (often the Windows key) is down. */
+        RLKey_MOD_RGUI   = 0x0800, /**< the right GUI key (often the Windows key) is down. */
+        RLKey_MOD_NUM    = 0x1000, /**< the Num Lock key (may be located on an extended keypad) is down. */
+        RLKey_MOD_CAPS   = 0x2000, /**< the Caps Lock key is down. */
+        RLKey_MOD_MODE   = 0x4000, /**< the !AltGr key is down. */
+        RLKey_MOD_SCROLL = 0x8000, /**< the Scroll Lock key is down. */
+        RLKey_MOD_CTRL   = RLKey_MOD_LCTRL | RLKey_MOD_RCTRL,   /**< Any Ctrl key is down. */
+        RLKey_MOD_SHIFT  = RLKey_MOD_LSHIFT | RLKey_MOD_RSHIFT, /**< Any Shift key is down. */
+        RLKey_MOD_ALT    = RLKey_MOD_LALT | RLKey_MOD_RALT,     /**< Any Alt key is down. */
+        RLKey_MOD_GUI    = RLKey_MOD_LGUI | RLKey_MOD_RGUI      /**< Any GUI key is down. */
+    }RLKeyModifier;
 
+    // Pressed and released are true for one frame, even if the key did both within it
     RL_API bool rlIsPhysicalKeyDown(RLKeyboardPhysicalKey key);
     RL_API bool rlIsPhysicalKeyUp(RLKeyboardPhysicalKey key);
     RL_API bool rlIsPhysicalKeyPressed(RLKeyboardPhysicalKey key);
@@ -620,7 +624,13 @@ extern "C" {            // Prevents name mangling of functions
     RL_API bool rlIsLogicalKeyPressed(RLKeyboardLogicalKey key);
     RL_API bool rlIsLogicalKeyReleased(RLKeyboardLogicalKey key);
 
-    RL_API uint32_t rlGetKeyDownEventListSize();
+    // True for each frame in which the system repeats a key that is held down, not when it is first pressed.
+    // For moving through menus and text. The speed is a setting of the system.
+    RL_API bool rlIsPhysicalKeyRepeated(RLKeyboardPhysicalKey key);
+    RL_API bool rlIsLogicalKeyRepeated(RLKeyboardLogicalKey key);
+
+    // The keys that went down or up since the last frame, in order. Key repeats are not included.
+    RL_API uint32_t rlGetKeyDownEventListSize(void);
     RL_API RLKeyboardPhysicalKey rlGetKeyDownEventListItem(uint32_t index, bool *isDown);
 
     RL_API RLKeyboardLogicalKey rlGetLogicalKey(RLKeyboardPhysicalKey key);
@@ -628,7 +638,8 @@ extern "C" {            // Prevents name mangling of functions
 
     RL_API const char* rlGetKeyName(RLKeyboardLogicalKey key);
 
-    RL_API bool rlIsKeyModiferDown(uint16_t modifyer);
+    // True if any of the given modifiers is down. RLKey_MOD_NONE asks if no Shift, Ctrl, Alt or GUI key is down.
+    RL_API bool rlIsKeyModifierDown(uint16_t modifier);
 
 #if defined(__cplusplus)
 }

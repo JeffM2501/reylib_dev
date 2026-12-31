@@ -12,7 +12,7 @@ Goals
 reylib is designed to be similar to raylib but using the SDL3 library to provide better cross platform support, as well as graphics API abstractions.
 The reylib API is designed to be simple and easy to learn, but also contains more advanced options to allow people to grow.
 Where the raylib API has basic and then 'pro' versions of functions, reylib reverses the concept, it contains API functions that take many options for advanced users as a default, and then has 'simple' versions of the functions for new users.
-The reylib API is also designed to be modular and make it easy to include only the speific features that you need. This includes support for various file formats. A few basic formts are incldued in the core system, with other formats able to be droped in via extra headers.
+The reylib API is also designed to be modular and make it easy to include only the speific features that you need. This includes support for various file formats. The core library does not read any files. File formats are dropped in via extra headers.
 
 
 Features
@@ -20,6 +20,7 @@ Features
   - C17 
   - Optional C++ extensions for common strucures
   - Uses the SDL3 backend for cross plaform compatability
+  - Draws with the SDL3 GPU API (Vulkan, Direct3D 12 and Metal)
   - Supports callback and game loop application styles
   - Prefixes to prevent conflicts
   - Modular file formats
@@ -31,10 +32,11 @@ Work In Progress
 ```c
 #include "reylib.h"
 
-int main()
+int main(void)
 {
 
-    rlInitAppSimple(800, 600, "TestWindow-loop", 0);
+    if (!rlInitAppSimple(800, 600, "TestWindow-loop", RLWF_RESIZABLE))
+        return 1;
     
     // setup resources
 
@@ -52,13 +54,279 @@ int main()
     // cleanup resources
 
     rlShutdown();
-
+    return 0;
 }
+```
+
+The window
+----------
+The `RLWF_` flags that start the app can also be changed while it runs. Everything about the window and the monitors is in `reylib_display.h`.
+```c
+rlSetWindowTitle("My game");
+rlSetWindowSize((RLVector2F){ 1280, 720 });
+rlSetWindowFlags(RLWF_RESIZABLE, true);
+rlSetWindowSizeLimits((RLVector2F){ 640, 360 }, (RLVector2F){ 0, 0 });    // smallest, largest, 0 is no limit
+
+if (rlIsPhysicalKeyPressed(RLPK_F11))
+    rlToggleFullscreen();
+
+RLMonitor monitor = rlGetMonitor(rlGetWindowMonitor());                  // name, size, refresh rate, scale
+```
+
+Loading files
+--------------
+File loading is in optional headers that are not part of the core library. In exactly one source file, define the implementation before including the header. Add the `external` folder to the include path of that file. Paths are UTF-8 on every system.
+```c
+#include "reylib.h"
+
+#define REYLIB_IO_IMAGE_IMPLEMENTATION
+#include "reylib_io_image.h"
+
+// then, after rlInitApp
+RLTexture texture = rlLoadTexture("resources/parrots.png");
+```
+
+Maths
+-----
+`reylib_math.h` has vector, matrix and quaternion functions, and is included by `reylib.h`. Angles are in radians. C++ also gets operators:
+```cpp
+RLVector2F position = start + direction * speed;
+RLMatrix transform = projection * view * model; // model is applied first
+```
+
+Camera and mouse
+----------------
+Draw between `rlBeginCamera2D` and `rlEndCamera2D` to use world coordinates. To find what is under the mouse, convert its position with the same camera:
+```c
+RLCamera2D camera = { player, { 400, 300 }, 0, 2 }; // target, its place in the window, rotation, zoom
+
+rlBeginCamera2D(camera);
+rlDrawRectangle(ground, GREEN);
+rlEndCamera2D();
+
+if (rlIsMouseButtonPressed(RLMB_LEFT))
+    player = rlGetScreenToWorld2D(rlGetMousePosition(), camera);
+```
+
+3D
+--
+Draw between `rlBeginCamera3D` and `rlEndCamera3D`. Near things hide far ones, in any order. X goes right, Y up, and Z towards the viewer. `reylib_shapes_3d.h` has cubes, spheres, cylinders, cones, capsules, planes, lines and a grid.
+```c
+RLCamera3D camera = { 0 };                                   // everything else has a good value for 0
+camera.Position = (RLPoint3F){ 0, 3, 8 };
+camera.Target = (RLPoint3F){ 0, 1, 0 };
+
+// every frame
+rlMoveCamera3D(&camera, (RLVector3F){ 0, 0, speed * rlGetFrameTime() }, true);           // right, up, forward
+rlTurnCamera3D(&camera, rlGetMouseDelta().X * 0.2f, -rlGetMouseDelta().Y * 0.2f);        // degrees
+
+rlBeginCamera3D(&camera);
+rlDrawGrid(20, 1, GRAY);
+rlDrawCube((RLPoint3F){ 0, 0.5f, 0 }, (RLVector3F){ 1, 1, 1 }, RED);
+
+RLMatrix turned = rlMatrixRotateY((float)rlGetTime());       // moves, turns and scales what is drawn
+rlBeginTransform3D(&turned);
+rlDrawCubeOutline((RLPoint3F){ 0, 0.5f, 0 }, (RLVector3F){ 1, 1, 1 }, 2, WHITE);
+rlEndTransform3D();
+rlEndCamera3D();
+
+RLRay ray = rlGetScreenToWorldRay(rlGetMousePosition(), &camera);                        // what is under the mouse
+RLRayCollision hit = rlGetRayCollisionPlane(ray, RLVector3FZeros, RLVector3FUnitY);      // on the ground
+if (hit.Hit && rlIsMouseButtonPressed(RLMB_LEFT))
+    player = hit.Point;
+```
+Rays can also meet spheres, boxes, triangles and quads, and `reylib_collision_3d.h` checks what overlaps. `rlDrawBillboard` draws a texture that always faces the camera, and `rlDrawBillboardRotated` can keep it upright, for trees and characters.
+
+Shapes are sent to the GPU every frame. For large or many things use meshes from `reylib_meshes.h`, which stay there. A mesh can come from the ready-made ones (cube, plane, sphere, cylinder, cone, torus and heightmap), or from your own vertices with `rlNewMeshData`.
+```c
+RLMeshData data = rlNewMeshDataSphere(1, 16, 32);            // radius, rings, slices
+RLMesh ball = rlLoadMeshFromData(data);
+rlDestroyMeshData(data);                                     // the mesh does not need it any more
+
+RLMaterial material = RLMaterialDefault;                     // white, without a texture
+material.Texture = texture;
+
+// between rlBeginCamera3D and rlEndCamera3D
+RLMatrix place = rlMatrixTranslate(0, 2, 0);
+rlDrawMesh(&ball, &material, &place);
+rlDrawMeshInstanced(&ball, &material, places, 10000);        // an array of matrices, in one draw call
+```
+Meshes have plain colors until you add light from `reylib_lights.h`. There can be 16 lights for each mesh: suns, lamps and spots.
+```c
+RLLight lights[2];
+lights[0] = rlMakeSun((RLVector3F){ -1, -2, -1 }, WHITE);    // where the light goes
+lights[1] = rlMakeLamp(torch, 6, ORANGE);                    // position, range
+lights[1].Brightness = 2;
+material.Shininess = 0.5f;
+
+rlBeginLights(lights, 2, (RLColor){ 60, 60, 70, 255 });      // the last one is the light that is everywhere
+rlDrawMesh(&ball, &material, &place);
+rlEndLights();
+```
+Shapes, billboards and text keep their plain colors, and nothing throws a shadow.
+
+Models come from glTF (`.gltf` and `.glb`) and OBJ files, with the optional `reylib_io_model.h`. It works in the same way as `reylib_io_image.h`, and needs it for the textures.
+```c
+RLModel robot = rlLoadModel("resources/robot.glb");          // Parts is NULL on failure
+
+RLMatrix place = rlMatrixTranslate(0, 0, -3);
+rlDrawModel(&robot, &place, WHITE);                          // between rlBeginCamera3D and rlEndCamera3D
+rlDestroyModel(&robot);
+```
+Only the color texture of a material is used. `examples/model_viewer` shows a file and plays its animations, start it with the path.
+
+Animations come from the same glTF files. The GPU bends the meshes, the CPU only works out where the bones are. Every character that moves on its own has an `RLPose`, and they can all share one model.
+```c
+RLPose pose = rlNewPose(&robot);
+const RLAnimation* walk = rlFindAnimation(&robot, "Walk");   // NULL if there is none
+
+rlAnimatePose(&pose, walk, (float)rlGetTime(), true);        // true starts it again after the end
+rlDrawModelPose(&robot, &pose, &place, WHITE);
+rlDestroyPose(pose);
+```
+- `rlBlendPose` goes from one animation to another, for example from walking to running. `rlBlendPoseBranch` only changes one bone and what is attached to it, like an arm that waves.
+- The `Bones` of a pose can also be set directly, for example to turn a head. `rlGetPoseBoneMatrix` says where a bone is, to put a sword in a hand.
+- `rlDrawModelInstanced` draws a crowd with one draw call for each part of the model, and each character still has its own pose.
+- `rlAddModelAnimations` adds animations from another file with the same bones.
+
+Draw transparent things last, from the furthest to the nearest. `examples/basic_3d` is a small world to walk through.
+
+Shapes and collision
+--------------------
+`reylib_shapes.h` draws lines, triangles, rectangles, circles, rings, polygons and splines, filled or as an outline. Curves pick their own number of segments. Edges are smooth, start the app with `RLWF_NO_ANTIALIASING` for hard ones. `reylib_collision.h` checks what overlaps.
+```c
+rlDrawCircle(ball, 20, RED);
+rlDrawRectangleRoundedOutline(button, 8, 2, WHITE); // corner radius, thickness
+
+if (rlCheckCollisionCircleRectangle(ball, 20, button))
+    score++;
+```
+
+Text and fonts
+--------------
+`rlDrawText` with a `NULL` font uses the small built-in pixel font, so text works without any files. To load TTF and OTF fonts, use the optional `reylib_io_font.h`, in the same way as `reylib_io_image.h`. Text is UTF-8.
+```c
+rlDrawText(NULL, "Press Enter", (RLPoint2F){ 10, 10 }, 20, WHITE);
+
+RLFont font = rlLoadFont("resources/title.ttf", 48); // sharpest when drawn at the size it was loaded with
+rlDrawText(&font, "My game", (RLPoint2F){ 10, 40 }, 48, GOLD);
+rlDestroyFont(&font);
+```
+
+Typing
+------
+Typed text is separate from pressed keys, so that every keyboard layout and language works. Start it when the player selects a text field.
+```c
+char name[32] = "";              // UTF-8
+
+rlStartTextInput();
+
+// every frame
+rlEditText(name, sizeof(name));  // adds what was typed, with Backspace and paste
+rlDrawText(NULL, name, (RLPoint2F){ 10, 10 }, 20, WHITE);
+
+if (rlIsPhysicalKeyPressed(RLPK_RETURN))
+    rlStopTextInput();
+```
+For your own text field, use `rlGetTextInput`, `rlGetClipboardText` and `rlIsPhysicalKeyRepeated`.
+
+Gamepads
+--------
+Gamepads are off until `rlInitGamepads` is called. They can be connected at any time, and are numbered from 0.
+```c
+rlInitGamepads();
+
+// every frame
+player = rlVector2FAdd(player, rlVector2FScale(rlGetGamepadStick(0, RLGS_LEFT), speed * rlGetFrameTime()));
+
+if (rlIsGamepadButtonPressed(0, RLGB_SOUTH))        // A on Xbox, Cross on PlayStation
+    rlSetGamepadVibration(0, 0.5f, 0.5f, 0.2f);     // heavy motor, light motor, seconds
+
+if (rlWasGamepadDisconnected(0))
+    isPaused = true;
+```
+
+Texture options
+---------------
+```c
+RLTexture floor = rlLoadTexture("resources/floor.png");
+floor.Wrap = RLTW_REPEAT;               // a source larger than the texture repeats it
+floor.Filter = RLTF_NEAREST;            // hard pixels
+rlDrawTextureRect(floor, (RLRectangle2F){ scroll, 0, 800, 600 }, (RLRectangle2F){ 0, 0, 800, 600 }, WHITE);
+
+RLBorder border = { 8, 8, 8, 8 };       // the corners of a panel keep their size
+rlDrawTextureNinePatch(panel, panel.Bounds, border, (RLRectangle2F){ 20, 20, 300, 120 }, WHITE);
+```
+`rlUpdateTexture` replaces the pixels of a texture. `rlLoadTextureFromImageWithMipmaps` is for textures that are drawn much smaller than they are.
+
+Screenshots and frame rate
+--------------------------
+To save images as PNG, JPG, BMP or TGA, use the optional `reylib_io_image_save.h`, in the same way as `reylib_io_image.h`.
+```c
+RLImage screenshot = rlTakeScreenshot();    // after drawing, before rlEndFrame
+rlSaveImage(screenshot, "screenshot.png");
+rlDestroyImage(screenshot);
+```
+Apps run at the refresh rate of the screen. `rlSetTargetFPS` sets a lower limit.
+
+Render targets, blending and clipping
+-------------------------------------
+Draw to a texture for effects or a fixed game resolution, then draw that texture like any other. It does not have to be flipped.
+```c
+RLRenderTarget screen = rlCreateRenderTarget(320, 180);
+screen.Texture.Filter = RLTF_NEAREST;    // keep the pixels hard when it is scaled up
+
+rlBeginRenderTarget(screen);
+rlClearBackground(BLACK);
+rlBeginBlendMode(RLBM_ADD);              // glows and lasers
+rlDrawCircle((RLPoint2F){ 160, 90 }, 30, ORANGE);
+rlEndBlendMode();
+rlEndRenderTarget();
+
+rlDrawTexture(screen.Texture, (RLRectangle2F){ 0, 0, 1280, 720 }, WHITE);
+rlDestroyRenderTarget(screen);
+```
+Render targets have the same antialiasing as the window. To choose the number of samples per pixel yourself, even if the window has none:
+```c
+RLRenderTarget smooth = rlCreateRenderTargetMultisampled(320, 180, 8);    // 1, 2, 4 or 8
+// smooth.SampleCount is lower if the GPU can not do that many
+```
+
+`rlBeginScissor` limits drawing to a rectangle, for example for a scrolling list.
+
+Sound and music
+---------------
+Audio is off until `rlInitAudio` is called. Without it, or without an audio device, the same calls are just silent. To load WAV, MP3 and OGG files, use the optional `reylib_io_audio.h`, in the same way as `reylib_io_image.h`.
+```c
+rlInitAudio();
+
+RLSound jump = rlLoadSound("resources/jump.wav");
+rlPlaySound(jump);                                           // can overlap itself
+RLVoice engine = rlPlaySoundWithOptions(jump, 0.5f, 1, -1, true);   // volume, pitch, pan, loop
+rlSetVoicePitch(engine, 1.5f);
+
+RLMusic music = rlLoadMusic("resources/theme.ogg");
+rlPlayMusic(music);                                          // loops, and does not need an update every frame
+
+rlDestroyMusic(music);
+rlDestroySound(jump);
 ```
 
 build and installation
 ----------------------
-reylib is currently only using a MSVC project file. It will be swapped over to premake at some point.
+reylib builds with [premake 5](https://premake.github.io/download) (5.0.0-beta4 or newer). Put `premake5` in the root folder or in your PATH.
+
+**Windows**
+  - Visual Studio: run `build-VisualStudio2022.bat`, then open `build/reylib.sln`
+  - MinGW-W64: run `build-MinGW-W64.bat`
+
+The first run downloads the official SDL3 development package into `external`. To use your own copy, run `premake5 vs2022 --sdl3=PATH`.
+
+**Linux and macOS** (not tested yet): install SDL3 and pkg-config, then run `premake5 gmake2` and `make -C build`.
+
+Add `--shared` to the premake command to build a shared library. Programs that use it must define `REYLIB_USE_SHARED`.
+
+Programs are written to `bin`. `api_test` checks the API and reports what failed.
 
 
 license

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "reylib_lib_utils.h"
+#include "reylib_geometry_types.h"
 
 // Color, 4 components, R8G8B8A8 (32bit)
 typedef struct RLColor
@@ -11,21 +12,55 @@ typedef struct RLColor
     unsigned char A;        // Color alpha value
 
 #if defined(__cplusplus)
-    RLColor(unsigned char r = 255, unsigned char b = 255, unsigned char b = 255, unsigned char a = 255)
-        : R(r), G(g), B(b), A(a)  { }
-
-    RLColor(float r, float b, float b, float a = 1)
-        : R(unsigned char(r* 255)), G(unsigned char(g * 255)), B(unsigned char(b * 255)), A(unsigned char(a * 255)) { }
-
-    // TODO operators?
+    // No constructors: C and C++ would then disagree on how functions return this type
+    static constexpr RLColor FromFloats(float r, float g, float b, float a = 1.0f)
+    {
+        return RLColor{ (unsigned char)(r * 255), (unsigned char)(g * 255), (unsigned char)(b * 255), (unsigned char)(a * 255) };
+    }
 #endif
 }RLColor;
 
-RL_API inline uint32_t rlColorToInt(RLColor color)
+static inline uint32_t rlColorToInt(RLColor color)
 {
     return (((uint32_t)color.R << 24) | ((uint32_t)color.G << 16) | ((uint32_t)color.B << 8) | (uint32_t)color.A);
 }
 
+#if defined(__cplusplus)
+extern "C" {            // Prevents name mangling of functions
+#endif
+
+    // The opposite of rlColorToInt, 0xRRGGBBAA. For example rlColorFromInt(0xff8000ff) for orange.
+    RL_API RLColor rlColorFromInt(uint32_t value);
+
+    // Red, green, blue and alpha as X, Y, Z and W, from 0 to 1
+    RL_API RLVector4F rlColorToVector(RLColor color);
+    RL_API RLColor rlColorFromVector(RLVector4F color);
+
+    // X is the hue from 0 to 360 degrees, Y the saturation and Z the value, both from 0 to 1. The alpha is left out.
+    RL_API RLVector3F rlColorToHSV(RLColor color);
+    RL_API RLColor rlColorFromHSV(float hue, float saturation, float value);
+
+    // The same color with another alpha, from 0 to 1
+    RL_API RLColor rlColorAlpha(RLColor color, float alpha);
+
+    // Multiplies the colors, what the tint of a texture does
+    RL_API RLColor rlColorTint(RLColor color, RLColor tint);
+
+    // From -1 for black to 1 for white, 0 changes nothing. Keeps the alpha.
+    RL_API RLColor rlColorBrightness(RLColor color, float factor);
+
+    // From -1 for gray to 1 for the most contrast, 0 changes nothing. Keeps the alpha.
+    RL_API RLColor rlColorContrast(RLColor color, float contrast);
+
+    // From start at 0 to end at 1
+    RL_API RLColor rlColorLerp(RLColor start, RLColor end, float amount);
+
+    // What it looks like when a color is drawn on top of the background
+    RL_API RLColor rlColorAlphaBlend(RLColor background, RLColor color);
+
+#if defined(__cplusplus)
+}
+#endif
 
 // Some Basic Colors
 // NOTE: Custom raylib color palette for amazing visuals on WHITE background

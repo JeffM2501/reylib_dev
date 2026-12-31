@@ -1,58 +1,95 @@
 #include "reylib.h"
 #include "reylib_core_data.h"
+#include "reylib_gpu.h"
 
 #include "platforms/reylib_platform.h"
 
 #include <stdio.h>
 
-void sdlProcessKeyEvents(SDL_Event* event);
+void rlSdlProcessKeyEvents(SDL_Event* event);
 
 
-SDL_AppResult sdlInit(void** appstate, int argc, char* argv[])
+static SDL_WindowFlags GetSdlWindowFlags(uint32_t flags)
 {
-    rlPlatformWindowState.GameWindow = SDL_CreateWindow(rlPlatformConfig.WindowName, rlPlatformConfig.Width, rlPlatformConfig.Height, SDL_WINDOW_VULKAN);
+    SDL_WindowFlags sdlFlags = 0;
+
+    if (flags & RLWF_RESIZABLE)
+        sdlFlags |= SDL_WINDOW_RESIZABLE;
+    if (flags & RLWF_FULLSCREEN)
+        sdlFlags |= SDL_WINDOW_FULLSCREEN;
+    if (flags & RLWF_UNDECORATED)
+        sdlFlags |= SDL_WINDOW_BORDERLESS;
+    if (flags & RLWF_HIDDEN)
+        sdlFlags |= SDL_WINDOW_HIDDEN;
+    if (flags & RLWF_MINIMIZED)
+        sdlFlags |= SDL_WINDOW_MINIMIZED;
+    if (flags & RLWF_MAXIMIZED)
+        sdlFlags |= SDL_WINDOW_MAXIMIZED;
+    if (flags & RLWF_TOPMOST)
+        sdlFlags |= SDL_WINDOW_ALWAYS_ON_TOP;
+    if (flags & RLWF_HIGHDPI)
+        sdlFlags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
+
+    return sdlFlags;
+}
+
+void rlSdlUpdateWindowBounds(void)
+{
+    int x, y;
+    if (SDL_GetWindowSize(rlPlatformWindowState.GameWindow, &x, &y))
+    {
+        rlPlatformWindowState.WindowSize.X = (float)x;
+        rlPlatformWindowState.WindowSize.Y = (float)y;
+    }
+
+    if (SDL_GetWindowPosition(rlPlatformWindowState.GameWindow, &x, &y))
+    {
+        rlPlatformWindowState.WindowPosition.X = (float)x;
+        rlPlatformWindowState.WindowPosition.Y = (float)y;
+    }
+}
+
+SDL_AppResult rlSdlInit(void** appstate, int argc, char* argv[])
+{
+    rlPlatformWindowState.GameWindow = SDL_CreateWindow(rlPlatformConfig.WindowName, rlPlatformConfig.Width, rlPlatformConfig.Height, GetSdlWindowFlags(rlPlatformConfig.Flags));
 
     if (!rlPlatformWindowState.GameWindow)
+    {
+        SDL_Log("reylib: could not create the window: %s", SDL_GetError());
         return SDL_APP_FAILURE;
+    }
 
-    rlPlatformWindowState.GameRenderer = SDL_CreateRenderer(rlPlatformWindowState.GameWindow, NULL);
-
-    if (!rlPlatformWindowState.GameRenderer)
+    bool vsync = !(rlPlatformConfig.Flags & RLWF_NO_VSYNC);
+    bool antialiasing = !(rlPlatformConfig.Flags & RLWF_NO_ANTIALIASING);
+    if (!rlGpuInit(rlPlatformWindowState.GameWindow, vsync, antialiasing))
+    {
+        SDL_Log("reylib: could not start SDL_GPU: %s", SDL_GetError());
         return SDL_APP_FAILURE;
+    }
 
+    printf("GPU driver = %s\n", SDL_GetGPUDeviceDriver(rlGpuState.Device));
+
+    rlSdlUpdateWindowBounds();
+
+    SDL_GetMouseState(&rlPlatformMouseState.Position.X, &rlPlatformMouseState.Position.Y);
+
+    // The window and device are ready, so the callback can load textures and ask for the window size
     if (rlPlatformConfig.Init && rlPlatformConfig.Init())
         return SDL_APP_SUCCESS;
 
-    int w, h;
-    if (SDL_GetWindowSize(rlPlatformWindowState.GameWindow, &w, &h))
-    {
-        rlPlatformWindowState.WindowSize.X = (float)w;
-        rlPlatformWindowState.WindowSize.Y = (float)h;
-    }
-
-    if (SDL_GetWindowPosition(rlPlatformWindowState.GameWindow, &w, &h))
-    {
-        rlPlatformWindowState.WindowPosition.X = (float)w;
-        rlPlatformWindowState.WindowPosition.Y = (float)h;
-    }
-
-    SDL_GetMouseState(&rlPlatformWindowState.MousePosition.X, &rlPlatformWindowState.MousePosition.Y);
-
     rlCoreData.LastFrameTime = rlGetTime();
     rlCoreData.DeltaTime = 0;
+    rlCoreData.AverageDeltaTime = 0;
 
-    printf("Renderer = %s\n", SDL_GetRendererName(rlPlatformWindowState.GameRenderer));
     return SDL_APP_CONTINUE;
 }
 
-SDL_AppResult sdlIterate(void* appstate)
+SDL_AppResult rlSdlIterate(void* appstate)
 {
     if (rlPlatformConfig.Render == NULL)
         return SDL_APP_FAILURE;
 
-    double now = rlGetTime();
-    rlCoreData.DeltaTime = (float)(now - rlCoreData.LastFrameTime);
-    rlCoreData.LastFrameTime = now;
+    rlUpdateFrameTime();
 
     bool exit = false;
 
@@ -69,7 +106,7 @@ SDL_AppResult sdlIterate(void* appstate)
     return exit ? SDL_APP_SUCCESS : SDL_APP_CONTINUE;
 }
 
-SDL_AppResult sdlEvent(void* appstate, SDL_Event* event)
+SDL_AppResult rlSdlEvent(void* appstate, SDL_Event* event)
 {
     switch (event->type)
     {
@@ -78,27 +115,39 @@ SDL_AppResult sdlEvent(void* appstate, SDL_Event* event)
         break;
 
     case SDL_EVENT_MOUSE_MOTION:
-        rlPlatformWindowState.MousePosition.X = event->motion.x;
-        rlPlatformWindowState.MousePosition.Y = event->motion.y;
-        rlPlatformWindowState.MouseDelta.X = event->motion.xrel;
-        rlPlatformWindowState.MouseDelta.Y = event->motion.yrel;
+    case SDL_EVENT_MOUSE_WHEEL:
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        rlSdlProcessMouseEvents(event);
         break;
 
     case SDL_EVENT_WINDOW_RESIZED:
-        rlPlatformWindowState.WindowSize.X = (float)event->window.data1;
-        rlPlatformWindowState.WindowSize.Y = (float)event->window.data2;
+        rlSdlUpdateWindowBounds();
         rlPlatformWindowState.WasWindowResized = true;
         break;
 
     case SDL_EVENT_WINDOW_MOVED:
-        rlPlatformWindowState.WindowPosition.X = (float)event->window.data1;
-        rlPlatformWindowState.WindowPosition.Y = (float)event->window.data2;
+        rlSdlUpdateWindowBounds();
         rlPlatformWindowState.WasWindowMoved = true;
         break;
 
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
-        sdlProcessKeyEvents(event);
+        rlSdlProcessKeyEvents(event);
+        rlSdlProcessTextEvents(event);
+        break;
+
+    case SDL_EVENT_TEXT_EDITING:
+    case SDL_EVENT_TEXT_INPUT:
+        rlSdlProcessTextEvents(event);
+        break;
+
+    case SDL_EVENT_GAMEPAD_ADDED:
+    case SDL_EVENT_GAMEPAD_REMOVED:
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        rlSdlProcessGamepadEvents(event);
         break;
 
     default:
@@ -108,10 +157,13 @@ SDL_AppResult sdlEvent(void* appstate, SDL_Event* event)
     return SDL_APP_CONTINUE;
 }
 
-void sdlShutdown(void* appstate, SDL_AppResult result)
+void rlSdlShutdown(void* appstate, SDL_AppResult result)
 {
     if (rlPlatformConfig.Shutdown)
     {
         rlPlatformConfig.Shutdown();
     }
+
+    // SDL quits after this callback, so the device has to go first
+    rlShutdown();
 }

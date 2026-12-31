@@ -4,80 +4,105 @@
 
 RLPlaformKeyboardState rlPlatformKeyboardState = { 0 };
 
-void sdlProcessKeyEvents(SDL_Event* event)
+void rlSdlProcessKeyEvents(SDL_Event* event)
 {
-    switch (event->type)
-    {
-    default:
-        break;
+    if ((int)event->key.scancode >= RLPK_MAX)
+        return;
 
-    case SDL_EVENT_KEY_UP:
-    case SDL_EVENT_KEY_DOWN:
-        RLKeyboardPhysicalKey pyKey = (RLKeyboardPhysicalKey)event->key.scancode;
-        rlPlatformKeyboardState.ThisFrameKeys[pyKey] = event->key.down;
-        rlPlatformKeyboardState.KeyEventMap[rlPlatformKeyboardState.KeyEventMapSize].Key = pyKey;
-        rlPlatformKeyboardState.KeyEventMap[rlPlatformKeyboardState.KeyEventMapSize].Down = event->key.down;
-        break;
+    RLKeyboardPhysicalKey key = (RLKeyboardPhysicalKey)event->key.scancode;
+    rlPlatformKeyboardState.Down[key] = event->key.down;
+
+    if (event->key.repeat)
+    {
+        rlPlatformKeyboardState.Repeated[key] = true;
+        return;
     }
+
+    if (event->key.down)
+        rlPlatformKeyboardState.Pressed[key] = true;
+    else
+        rlPlatformKeyboardState.Released[key] = true;
+
+    if (rlPlatformKeyboardState.KeyEventMapSize >= MAX_KEY_EVENT_SIZE)
+        return;
+
+    RLPlaformKeyboardEvent* keyEvent = &rlPlatformKeyboardState.KeyEventMap[rlPlatformKeyboardState.KeyEventMapSize++];
+    keyEvent->Key = key;
+    keyEvent->Down = event->key.down;
 }
 
-void sdlUpdateKeyboardFrame()
+void rlSdlUpdateKeyboardFrame(void)
 {
-    for (uint16_t i = 0; i < RLPK_MAX; i++)
-    {
-        rlPlatformKeyboardState.LastFrameKeys[i] = rlPlatformKeyboardState.ThisFrameKeys[i];
-    }
-
+    SDL_zeroa(rlPlatformKeyboardState.Pressed);
+    SDL_zeroa(rlPlatformKeyboardState.Released);
+    SDL_zeroa(rlPlatformKeyboardState.Repeated);
     rlPlatformKeyboardState.KeyEventMapSize = 0;
 }
 
 bool rlIsPhysicalKeyDown(RLKeyboardPhysicalKey key)
 {
-    return rlPlatformKeyboardState.ThisFrameKeys[key];
+    return rlPlatformKeyboardState.Down[key];
 }
 
 bool rlIsPhysicalKeyUp(RLKeyboardPhysicalKey key)
 {
-    return !rlPlatformKeyboardState.ThisFrameKeys[key];
+    return !rlPlatformKeyboardState.Down[key];
 }
 
 bool rlIsPhysicalKeyPressed(RLKeyboardPhysicalKey key)
 {
-    return rlPlatformKeyboardState.ThisFrameKeys[key] && !rlPlatformKeyboardState.LastFrameKeys[key];
+    return rlPlatformKeyboardState.Pressed[key];
 }
 
 bool rlIsPhysicalKeyReleased(RLKeyboardPhysicalKey key)
 {
-    return !rlPlatformKeyboardState.ThisFrameKeys[key] && rlPlatformKeyboardState.LastFrameKeys[key];
+    return rlPlatformKeyboardState.Released[key];
 }
 
 bool rlIsLogicalKeyDown(RLKeyboardLogicalKey key)
 {
-    return rlIsPhysicalKeyDown(SDL_GetScancodeFromKey(key, NULL));
+    return rlIsPhysicalKeyDown(rlGetPhysicalKey(key));
 }
 
 bool rlIsLogicalKeyUp(RLKeyboardLogicalKey key)
 {
-    return rlIsPhysicalKeyUp(SDL_GetScancodeFromKey(key, NULL));
+    return rlIsPhysicalKeyUp(rlGetPhysicalKey(key));
 }
 
 bool rlIsLogicalKeyPressed(RLKeyboardLogicalKey key)
 {
-    return rlIsPhysicalKeyPressed(SDL_GetScancodeFromKey(key, NULL));
+    return rlIsPhysicalKeyPressed(rlGetPhysicalKey(key));
 }
 
 bool rlIsLogicalKeyReleased(RLKeyboardLogicalKey key)
 {
-    return false;
+    return rlIsPhysicalKeyReleased(rlGetPhysicalKey(key));
 }
 
-uint32_t rlGetKeyDownEventListSize()
+bool rlIsPhysicalKeyRepeated(RLKeyboardPhysicalKey key)
+{
+    return rlPlatformKeyboardState.Repeated[key];
+}
+
+bool rlIsLogicalKeyRepeated(RLKeyboardLogicalKey key)
+{
+    return rlIsPhysicalKeyRepeated(rlGetPhysicalKey(key));
+}
+
+uint32_t rlGetKeyDownEventListSize(void)
 {
     return rlPlatformKeyboardState.KeyEventMapSize;
 }
 
 RLKeyboardPhysicalKey rlGetKeyDownEventListItem(uint32_t index, bool* isDown)
 {
+    if (index >= rlPlatformKeyboardState.KeyEventMapSize)
+    {
+        if (isDown)
+            *isDown = false;
+        return RLPK_UNKNOWN;
+    }
+
     if (isDown)
         *isDown = rlPlatformKeyboardState.KeyEventMap[index].Down;
 
@@ -86,12 +111,12 @@ RLKeyboardPhysicalKey rlGetKeyDownEventListItem(uint32_t index, bool* isDown)
 
 RLKeyboardLogicalKey rlGetLogicalKey(RLKeyboardPhysicalKey key)
 {
-    return 0;
+    return (RLKeyboardLogicalKey)SDL_GetKeyFromScancode((SDL_Scancode)key, SDL_KMOD_NONE, false);
 }
 
 RLKeyboardPhysicalKey rlGetPhysicalKey(RLKeyboardLogicalKey key)
 {
-    return 0;
+    return (RLKeyboardPhysicalKey)SDL_GetScancodeFromKey((SDL_Keycode)key, NULL);
 }
 
 const char* rlGetKeyName(RLKeyboardLogicalKey key)
@@ -99,8 +124,12 @@ const char* rlGetKeyName(RLKeyboardLogicalKey key)
     return SDL_GetKeyName(key);
 }
 
-bool rlIsKeyModiferDown(uint16_t modifyer)
+bool rlIsKeyModifierDown(uint16_t modifier)
 {
     SDL_Keymod modState = SDL_GetModState();
-    return (modState & modifyer) == modifyer;
+
+    if (modifier == RLKey_MOD_NONE)
+        return (modState & (RLKey_MOD_SHIFT | RLKey_MOD_CTRL | RLKey_MOD_ALT | RLKey_MOD_GUI)) == 0;
+
+    return (modState & modifier) != 0;
 }
