@@ -27,6 +27,7 @@ jobs:
 
       - name: Build
         run: |
+          ./premake5 gmake2 || echo "gmake2 does not work"
           ./premake5 gmake
           make -C build -j4 config=debug_arm64
 

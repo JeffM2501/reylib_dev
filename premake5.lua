@@ -131,7 +131,13 @@ workspace "reylib"
 
     cdialect "C17"
     cppdialect "C++17"
-    flags { "MultiProcessorCompile" }
+
+    -- premake 5.0.0 no longer has flags, and the betas before it do not all have the new name
+    if multiprocessorcompile then
+        multiprocessorcompile "On"
+    else
+        flags { "MultiProcessorCompile" }
+    end
 
     targetdir "bin/%{cfg.platform}/%{cfg.buildcfg}"
     objdir "build/obj/%{prj.name}"
