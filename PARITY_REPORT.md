@@ -76,13 +76,13 @@ GitHub Actions runs the macOS and Linux (X11, Debug) builds and their tests afte
 | Input and gestures | 47 | 31 | 16 | Left: touch, gestures, mouse offset and scale, exit key |
 | Camera | 2 | 2 | 0 | |
 | 2D shapes, splines, collision | 75 | 71 | 4 | Left: eased line, shapes texture |
-| Images (CPU) | 88 | 11 | 77 | Generation, editing, CPU drawing |
+| Images (CPU) | 88 | 84 | 4 | Left: raw files, images as code, images from the bytes of a text, sizes that are powers of two |
 | Textures | 20 | 18 | 2 | Left: cubemaps, render targets with a depth texture |
 | Colour | 17 | 17 | 0 | |
 | Text and fonts | 59 | 20 | 39 | 26 of the missing are string helpers |
 | 3D shapes, models, meshes | 73 | 62 | 11 | Left: materials with several textures, a few ready-made meshes, wireframes |
 | Audio | 66 | 50 | 16 | Left: saving and editing waves, effects, pushed streams |
-| **Total** | **619** | **376** | **243** | |
+| **Total** | **619** | **449** | **170** | |
 
 `raymath` is separate from these counts. `reylib_math.h` covers 132 of its 146 functions. The other 14 are left out on purpose: the zero, one and identity functions are constants, `RLMatrix` is already a float array and `&v.X` works for a vector, and four quaternion functions that do not produce rotations have no equivalent (`QuaternionAddValue`, `QuaternionSubtractValue`, `QuaternionDivide`, `QuaternionTransform`).
 
@@ -94,6 +94,7 @@ It differs from `raymath` in three ways. `rlMatrixMultiply(a, b)` applies `b` fi
 
 `src/reylib_gpu.c` owns the SDL_GPU device and one batch, which holds 2D and 3D. Drawing calls record triangles, neighbouring draws with the same texture, blend mode and scissor are merged, and `rlEndFrame` uploads and draws them all. New 2D shapes only need to produce triangles for `rlGpuDrawTriangles`.
 
+- **Drawing to images** uses the same functions as drawing to the window, so there are no `ImageDraw` versions of them. Splines, rounded rectangles, cameras, blend modes and scissors work too. The pictures match those of the GPU without antialiasing, except for single pixels.
 - **Backends:** D3D12 and Vulkan passed the same 174 pixel checks, 29 of which compare a shape with its formula. Metal passes the API test, which also compares many pictures.
 - **Antialiasing:** edges are smoothed with 4x multisampling where the GPU supports it, unless the app starts with `RLWF_NO_ANTIALIASING`. It does not smooth the inside of textures.
 - **Render targets:** the frame is a list of passes in the order they were recorded, so targets can be switched and reused at any point. Nothing has to be flipped. Unlike in raylib they can be multisampled, with a sample count for each target (`rlCreateRenderTargetMultisampled`).
@@ -165,7 +166,7 @@ It differs from `raymath` in three ways. `rlMatrixMultiply(a, b)` applies `b` fi
 4. **2D content:** ~~shapes, collision, fonts and text, colour, texture options~~ (done). Most 2D raylib games can be ported from here.
 5. **Audio:** ~~sounds, music, WAV, MP3 and OGG loading~~ (done), then saving WAV files and effects.
 6. **3D:** ~~camera, depth, shapes, ray collision, billboards, meshes and simple materials, light, models, animation, custom shaders~~ (done).
-7. **Remainder:** CPU image editing, splines, gestures.
+7. **Remainder:** ~~CPU image editing, splines~~ (done), gestures.
 
 ### File IO headers
 
@@ -468,7 +469,7 @@ Paths are UTF-8 on every system. New loaders should open files with `rlIoOpenFil
 - [x] `CheckCollisionLines` -> `rlCheckCollisionLines`
 - [x] `GetCollisionRec` -> `rlGetCollisionRectangle`
 
-### Image loading (7 done, 5 missing)
+### Image loading (10 done, 2 missing)
 
 - [x] `LoadImage` -> `rlLoadImageFile (reylib_io_image.h)`
 - [x] `LoadImageFromMemory` -> `rlLoadImageFromMemory (reylib_io_image.h)`
@@ -477,23 +478,69 @@ Paths are UTF-8 on every system. New loaders should open files with `rlIoOpenFil
 - [x] `IsImageValid` -> `RLImage.Pixels`
 - [x] `UnloadImage` -> `rlDestroyImage`
 - [x] `ExportImage` -> `rlSaveImage (reylib_io_image_save.h)`
-- [ ] Missing: `LoadImageRaw`, `LoadImageAnim`, `LoadImageAnimFromMemory`, `ExportImageToMemory`, `ExportImageAsCode`
+- [x] `LoadImageAnim` -> `rlLoadImageAnimation (reylib_io_image.h)`
+- [x] `LoadImageAnimFromMemory` -> `rlLoadImageAnimationFromMemory (reylib_io_image.h)`
+- [x] `ExportImageToMemory` -> `rlSaveImageToMemory (reylib_io_image_save.h)`
+- [ ] Missing: `LoadImageRaw`, `ExportImageAsCode`
 
-### Image generation (1 done, 8 missing)
+### Image generation (8 done, 1 missing)
 
 - [x] `GenImageColor` -> `rlNewImage`
-- [ ] Missing: `GenImageGradientLinear`, `GenImageGradientRadial`, `GenImageGradientSquare`, `GenImageChecked`, `GenImageWhiteNoise`, `GenImagePerlinNoise`, `GenImageCellular`, `GenImageText`
+- [x] `GenImageGradientLinear` -> `rlNewImageGradient`
+- [x] `GenImageGradientRadial` -> `rlNewImageGradientRadial`
+- [x] `GenImageGradientSquare` -> `rlNewImageGradientSquare`
+- [x] `GenImageChecked` -> `rlNewImageChecked`
+- [x] `GenImageWhiteNoise` -> `rlNewImageWhiteNoise`
+- [x] `GenImagePerlinNoise` -> `rlNewImagePerlinNoise`
+- [x] `GenImageCellular` -> `rlNewImageCellular`
+- [ ] Missing: `GenImageText`
 
-### Image manipulation (1 done, 35 missing)
+### Image manipulation (35 done, 1 missing)
 
 - [x] `GetImageColor` -> `rlGetImagePixel`
-- [ ] Missing: `ImageCopy`, `ImageFromImage`, `ImageFromChannel`, `ImageText`, `ImageTextEx`, `ImageFormat`, `ImageToPOT`, `ImageCrop`, `ImageAlphaCrop`, `ImageAlphaClear`, `ImageAlphaMask`, `ImageAlphaPremultiply`, `ImageBlurGaussian`, `ImageKernelConvolution`, `ImageResize`, `ImageResizeNN`, `ImageResizeCanvas`, `ImageMipmaps`, `ImageDither`, `ImageFlipVertical`, `ImageFlipHorizontal`, `ImageRotate`, `ImageRotateCW`, `ImageRotateCCW`, `ImageColorTint`, `ImageColorInvert`, `ImageColorGrayscale`, `ImageColorContrast`, `ImageColorBrightness`, `ImageColorReplace`, `LoadImageColors`, `LoadImagePalette`, `UnloadImageColors`, `UnloadImagePalette`, `GetImageAlphaBorder`
+- [x] `ImageCopy` -> `rlCopyImage`
+- [x] `ImageFromImage` -> `rlCopyImageArea`
+- [x] `ImageFromChannel` -> `rlCopyImageChannel`
+- [x] `ImageText` -> `rlNewImageText`
+- [x] `ImageTextEx` -> `rlNewImageText`
+- [x] `ImageFormat` -> `rlConvertImage`
+- [x] `ImageCrop` -> `rlCropImage`
+- [x] `ImageAlphaCrop` -> `rlCropImageBorder`
+- [x] `ImageAlphaClear` -> `rlReplaceImageTransparency`
+- [x] `ImageAlphaMask` -> `rlMaskImage`
+- [x] `ImageAlphaPremultiply` -> `rlPremultiplyImage`
+- [x] `ImageBlurGaussian` -> `rlBlurImage`
+- [x] `ImageKernelConvolution` -> `rlFilterImage`
+- [x] `ImageResize` -> `rlResizeImage`
+- [x] `ImageResizeNN` -> `rlResizeImageNearest`
+- [x] `ImageResizeCanvas` -> `rlResizeImageCanvas`
+- [x] `ImageMipmaps` -> `rlLoadTextureFromImageWithMipmaps`
+- [x] `ImageDither` -> `rlDitherImage`
+- [x] `ImageFlipVertical` -> `rlFlipImageVertical`
+- [x] `ImageFlipHorizontal` -> `rlFlipImageHorizontal`
+- [x] `ImageRotate` -> `rlRotateImage`
+- [x] `ImageRotateCW` -> `rlRotateImageRight`
+- [x] `ImageRotateCCW` -> `rlRotateImageLeft`
+- [x] `ImageColorTint` -> `rlTintImage`
+- [x] `ImageColorInvert` -> `rlInvertImage`
+- [x] `ImageColorGrayscale` -> `rlConvertImage with RLPF_GRAY8`
+- [x] `ImageColorContrast` -> `rlContrastImage`
+- [x] `ImageColorBrightness` -> `rlBrightenImage`
+- [x] `ImageColorReplace` -> `rlReplaceImageColor`
+- [x] `LoadImageColors` -> `rlConvertImage with RLPF_RGBA8, then RLImage.Pixels`
+- [x] `LoadImagePalette` -> `rlGetImagePalette`
+- [x] `UnloadImageColors` -> `rlDestroyImage`
+- [x] `UnloadImagePalette` -> `not needed, rlGetImagePalette fills an array of the program`
+- [x] `GetImageAlphaBorder` -> `rlGetImageVisibleArea`
+- [ ] Missing: `ImageToPOT`
 
-### Image drawing (CPU) (2 done, 29 missing)
+### Image drawing (CPU) (31 done, 0 missing)
 
 - [x] `ImageDrawPixel` -> `rlSetImagePixel`
 - [x] `ImageDrawPixelV` -> `rlSetImagePixel`
-- [ ] Missing: `ImageClearBackground`, `ImageDrawLine`, `ImageDrawLineV`, `ImageDrawLineEx`, `ImageDrawLineStrip`, `ImageDrawTriangle`, `ImageDrawTriangleGradient`, `ImageDrawTriangleLines`, `ImageDrawTriangleFan`, `ImageDrawTriangleStrip`, `ImageDrawRectangle`, `ImageDrawRectangleV`, `ImageDrawRectangleRec`, `ImageDrawRectanglePro`, `ImageDrawRectangleLines`, `ImageDrawRectangleLinesEx`, `ImageDrawRectangleGradientEx`, `ImageDrawCircle`, `ImageDrawCircleV`, `ImageDrawCircleLines`, `ImageDrawCircleLinesV`, `ImageDrawCircleGradient`, `ImageDrawImage`, `ImageDrawImageEx`, `ImageDrawImageRec`, `ImageDrawImagePro`, `ImageDrawText`, `ImageDrawTextEx`, `ImageDrawTextPro`
+All of these are the normal drawing functions between `rlBeginImage` and `rlEndImage`, images with `rlMakeImageTexture`:
+
+- [x] `ImageClearBackground`, `ImageDrawLine`, `ImageDrawLineV`, `ImageDrawLineEx`, `ImageDrawLineStrip`, `ImageDrawTriangle`, `ImageDrawTriangleGradient`, `ImageDrawTriangleLines`, `ImageDrawTriangleFan`, `ImageDrawTriangleStrip`, `ImageDrawRectangle`, `ImageDrawRectangleV`, `ImageDrawRectangleRec`, `ImageDrawRectanglePro`, `ImageDrawRectangleLines`, `ImageDrawRectangleLinesEx`, `ImageDrawRectangleGradientEx`, `ImageDrawCircle`, `ImageDrawCircleV`, `ImageDrawCircleLines`, `ImageDrawCircleLinesV`, `ImageDrawCircleGradient`, `ImageDrawImage`, `ImageDrawImageEx`, `ImageDrawImageRec`, `ImageDrawImagePro`, `ImageDrawText`, `ImageDrawTextEx`, `ImageDrawTextPro`
 
 ### Texture loading (9 done, 2 missing)
 

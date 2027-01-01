@@ -32,6 +32,8 @@ extern "C" {            // Prevents name mangling of functions
         RLTextureWrap Wrap;
 
         uint32_t MipmapCount;       // 1 is only the texture itself. 0 if it belongs to a render target.
+
+        const RLImage* Image;       // Normally NULL, see rlMakeImageTexture
     }RLTexture;
 
     // To load textures from files, see reylib_io_image.h
@@ -53,6 +55,10 @@ extern "C" {            // Prevents name mangling of functions
     // Gets the pixels back from the GPU, also those of a render target. This is slow, as it waits for the GPU to finish.
     // Returns an image with NULL Pixels on failure. Destroy it with rlDestroyImage.
     RL_API RLImage rlLoadImageFromTexture(RLTexture texture);
+
+    // For drawing one image to another, between rlBeginImage and rlEndImage. All functions that draw textures can use it there,
+    // but not in the window or a render target. Nothing is copied, so the image has to stay where it is. Do not destroy the texture.
+    RL_API RLTexture rlMakeImageTexture(const RLImage* image);
 
 #if defined(__cplusplus)
 }

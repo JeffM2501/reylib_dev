@@ -1,4 +1,5 @@
 #include "reylib_image.h"
+#include "reylib_image_pixels.h"
 #include "reylib_memory.h"
 
 RLImage rlNewImage(uint32_t width, uint32_t height, bool hasAlpha, RLColor background)
@@ -50,42 +51,14 @@ static uint8_t* GetPixel(const RLImage* image, uint32_t x, uint32_t y)
 RLColor rlGetImagePixel(RLImage image, uint32_t x, uint32_t y)
 {
     const uint8_t* pixel = GetPixel(&image, x, y);
-    if (!pixel)
-        return BLANK;
-
-    switch (image.Format)
-    {
-    case RLPF_GRAY8:
-        return (RLColor) { pixel[0], pixel[0], pixel[0], 255 };
-    case RLPF_GRAY_ALPHA8:
-        return (RLColor) { pixel[0], pixel[0], pixel[0], pixel[1] };
-    case RLPF_RGB8:
-        return (RLColor) { pixel[0], pixel[1], pixel[2], 255 };
-    default:
-        return (RLColor) { pixel[0], pixel[1], pixel[2], pixel[3] };
-    }
+    return pixel ? ReadPixel(pixel, image.Format) : BLANK;
 }
 
 void rlSetImagePixel(RLImage image, uint32_t x, uint32_t y, RLColor color)
 {
     uint8_t* pixel = GetPixel(&image, x, y);
-    if (!pixel)
-        return;
-
-    if (image.Format == RLPF_GRAY8 || image.Format == RLPF_GRAY_ALPHA8)
-    {
-        // How bright each color looks to the eye
-        pixel[0] = (uint8_t)((color.R * 299 + color.G * 587 + color.B * 114 + 500) / 1000);
-        if (image.Format == RLPF_GRAY_ALPHA8)
-            pixel[1] = color.A;
-        return;
-    }
-
-    pixel[0] = color.R;
-    pixel[1] = color.G;
-    pixel[2] = color.B;
-    if (image.Format == RLPF_RGBA8)
-        pixel[3] = color.A;
+    if (pixel)
+        WritePixel(pixel, image.Format, color);
 }
 
 uint32_t rlGetPixelFormatSize(RLPixelFormat format)

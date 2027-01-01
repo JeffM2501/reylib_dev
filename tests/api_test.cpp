@@ -54,6 +54,7 @@ static_assert(std::is_aggregate_v<RLColor> && std::is_trivial_v<RLColor>, "RLCol
 static_assert(std::is_aggregate_v<RLVector2F> && std::is_trivial_v<RLVector2F>, "RLVector2F must stay a plain C structure");
 static_assert(std::is_aggregate_v<RLRectangle2F> && std::is_trivial_v<RLRectangle2F>, "RLRectangle2F must stay a plain C structure");
 static_assert(std::is_aggregate_v<RLImage> && std::is_trivial_v<RLImage>, "RLImage must stay a plain C structure");
+static_assert(std::is_aggregate_v<RLTexture> && std::is_trivial_v<RLTexture> && std::is_trivial_v<RLImageAnimation>, "RLTexture must stay a plain C structure");
 static_assert(std::is_aggregate_v<RLCamera2D> && std::is_trivial_v<RLCamera2D>, "RLCamera2D must stay a plain C structure");
 static_assert(std::is_aggregate_v<RLFont> && std::is_trivial_v<RLFont>, "RLFont must stay a plain C structure");
 static_assert(std::is_aggregate_v<RLWave> && std::is_trivial_v<RLWave>, "RLWave must stay a plain C structure");
@@ -3238,10 +3239,652 @@ static void TestTiming()
     Check(rlGetFPS() > 0, "rlGetFPS");
 }
 
+// A picture as letters, one for each pixel. Everything else is a question mark.
+static std::string GetLetters(const RLImage& image)
+{
+    std::string result;
+    for (uint32_t y = 0; y < image.Height; y++)
+    {
+        for (uint32_t x = 0; x < image.Width; x++)
+        {
+            RLColor color = rlGetImagePixel(image, x, y);
+            uint32_t value = rlColorToInt(color);
+            result += color.A == 0 ? '.' : value == 0xff0000ff ? 'r' : value == 0x00ff00ff ? 'g' : value == 0x0000ffff ? 'b' : value == 0xffffffff ? 'w' : value == 0x000000ff ? 'k' : '?';
+        }
+        result += y + 1 < image.Height ? "/" : "";
+    }
+    return result;
+}
+
+static RLImage NewImageFromLetters(const char* letters, RLPixelFormat format = RLPF_RGBA8)
+{
+    uint32_t width = 0, height = 1;
+    while (letters[width] && letters[width] != '/')
+        width++;
+    for (const char* letter = letters; *letter; letter++)
+        height += *letter == '/';
+
+    RLImage image = rlNewImage(width, height, true, BLANK);
+    uint32_t i = 0;
+    for (const char* letter = letters; *letter; letter++)
+    {
+        if (*letter == '/')
+            continue;
+        RLColor color = *letter == 'r' ? RLColor{ 255, 0, 0, 255 } : *letter == 'g' ? RLColor{ 0, 255, 0, 255 } : *letter == 'b' ? RLColor{ 0, 0, 255, 255 } : *letter == 'w' ? WHITE : *letter == 'k' ? BLACK : BLANK;
+        rlSetImagePixel(image, i % width, i / width, color);
+        i++;
+    }
+    rlConvertImage(&image, format);
+    return image;
+}
+
+static bool HasLetters(const RLImage& image, const char* letters)
+{
+    std::string found = GetLetters(image);
+    if (found != letters)
+        printf("     expected %s\n     but got  %s\n", letters, found.c_str());
+    return found == letters;
+}
+
+static bool IsSameImage(const RLImage& a, const RLImage& b)
+{
+    return a.Pixels && b.Pixels && a.Width == b.Width && a.Height == b.Height && a.Format == b.Format
+        && SDL_memcmp(a.Pixels, b.Pixels, (size_t)a.Width * a.Height * rlGetPixelFormatSize(a.Format)) == 0;
+}
+
+static RLColor GetAverage(const RLImage& image)
+{
+    uint64_t sums[4] = {};
+    uint64_t count = (uint64_t)image.Width * image.Height;
+    for (uint64_t i = 0; i < count; i++)
+    {
+        RLColor color = rlGetImagePixel(image, (uint32_t)(i % image.Width), (uint32_t)(i / image.Width));
+        sums[0] += color.R;
+        sums[1] += color.G;
+        sums[2] += color.B;
+        sums[3] += color.A;
+    }
+    return RLColor{ (unsigned char)(sums[0] / count), (unsigned char)(sums[1] / count), (unsigned char)(sums[2] / count), (unsigned char)(sums[3] / count) };
+}
+
+// Runs before the window opens, as nothing of this needs one
+static void TestImageEditing()
+{
+    RLImage empty = {};
+    const RLImage picture = NewImageFromLetters("rgb/wk.");
+
+    RLImage image = rlCopyImage(picture);
+    Check(IsSameImage(image, picture) && image.Pixels != picture.Pixels && !rlCopyImage(empty).Pixels, "rlCopyImage");
+
+    bool isRight = rlRotateImageRight(&image) && HasLetters(image, "wr/kg/.b");
+    isRight = isRight && rlRotateImageLeft(&image) && IsSameImage(image, picture);
+    isRight = isRight && rlRotateImageLeft(&image) && HasLetters(image, "b./gk/rw") && rlRotateImage(&image, 90, RED) && IsSameImage(image, picture);
+    Check(isRight && rlRotateImage(&image, -540, RED) && HasLetters(image, ".kw/bgr") && rlRotateImage(&image, 180, RED) && rlRotateImage(&image, 720, RED) && IsSameImage(image, picture), "turning an image by 90 degrees");
+
+    rlFlipImageHorizontal(image);
+    isRight = HasLetters(image, "bgr/.kw");
+    rlFlipImageVertical(image);
+    Check(isRight && HasLetters(image, ".kw/bgr"), "flipping an image");
+    rlDestroyImage(image);
+
+    image = rlCopyImageArea(picture, RLRectangle2F{ 0.6f, -5, 100, 6 });
+    Check(HasLetters(image, "gb") && !rlCopyImageArea(picture, RLRectangle2F{ 3, 0, 5, 5 }).Pixels && !rlCopyImageArea(picture, RLRectangle2F{ NAN, 0, NAN, 1 }).Pixels, "rlCopyImageArea");
+    Check(!rlCropImage(&image, RLRectangle2F{ 1, 0, 0, 1 }) && image.Width == 2 && rlCropImage(&image, RLRectangle2F{ 1, 0, 1, 1 }) && HasLetters(image, "b"), "rlCropImage");
+    Check(rlResizeImageCanvas(&image, 3, 2, 1, 1, RLColor{ 255, 0, 0, 255 }) && HasLetters(image, "rrr/rbr") && rlResizeImageCanvas(&image, 2, 1, -1, -1, BLANK) && HasLetters(image, "br")
+        && rlResizeImageCanvas(&image, 2, 1, INT32_MIN, INT32_MAX, WHITE) && HasLetters(image, "ww") && !rlResizeImageCanvas(&image, 0, 1, 0, 0, WHITE), "rlResizeImageCanvas");
+    rlDestroyImage(image);
+
+    image = NewImageFromLetters("...../..r../...b./.....");
+    RLRectangle2F visible = rlGetImageVisibleArea(image, 0);
+    Check(visible == RLRectangle2F{ 2, 1, 2, 2 } && rlGetImageVisibleArea(image, 255).Width == 0 && !rlCropImageBorder(&image, 255) && rlCropImageBorder(&image, 0) && HasLetters(image, "r./.b"), "rlCropImageBorder");
+
+    Check(rlResizeImageNearest(&image, 4, 2) && HasLetters(image, "rr../..bb") && rlResizeImageNearest(&image, 2, 2) && HasLetters(image, "r./.b") && !rlResizeImageNearest(&image, 0, 5), "rlResizeImageNearest");
+    rlDestroyImage(image);
+
+    // Formats
+    bool isSame = true;
+    for (RLPixelFormat format : { RLPF_GRAY8, RLPF_GRAY_ALPHA8, RLPF_RGB8, RLPF_RGBA8 })
+    {
+        RLImage converted = rlCopyImage(picture);
+        isSame = isSame && rlConvertImage(&converted, format) && converted.Format == format && rlGetImagePixel(converted, 0, 1) == WHITE && rlGetImagePixel(converted, 1, 1) == BLACK;
+        isSame = isSame && rlGetImagePixel(converted, 2, 1).A == (format == RLPF_GRAY8 || format == RLPF_RGB8 ? 255 : 0);
+        isSame = isSame && rlGetImagePixel(converted, 0, 0) == (format == RLPF_GRAY8 || format == RLPF_GRAY_ALPHA8 ? RLColor{ 76, 76, 76, 255 } : RLColor{ 255, 0, 0, 255 });
+        isSame = isSame && !rlConvertImage(&converted, RLPF_NONE) && !rlConvertImage(&converted, (RLPixelFormat)99) && converted.Format == format;
+        rlDestroyImage(converted);
+    }
+    Check(isSame, "rlConvertImage");
+
+    RLImage channel = rlCopyImageChannel(picture, 1);
+    Check(channel.Format == RLPF_GRAY8 && HasLetters(channel, "kwk/wkk") && !rlCopyImageChannel(picture, 4).Pixels, "rlCopyImageChannel");
+
+    // Colors
+    image = rlCopyImage(picture);
+    rlInvertImage(image);
+    isRight = rlGetImagePixel(image, 0, 0) == RLColor{ 0, 255, 255, 255 } && rlGetImagePixel(image, 0, 1) == BLACK && rlGetImagePixel(image, 2, 1).A == 0;
+    rlInvertImage(image);
+    Check(isRight && IsSameImage(image, picture), "rlInvertImage");
+
+    rlReplaceImageColor(image, RLColor{ 255, 0, 0, 255 }, RLColor{ 0, 0, 255, 255 });
+    rlReplaceImageTransparency(image, WHITE, 0);
+    Check(HasLetters(image, "bgb/wkw"), "rlReplaceImageColor and rlReplaceImageTransparency");
+    RLColor palette[6];
+    Check(rlGetImagePalette(image, palette, 6) == 4 && palette[0] == RLColor{ 0, 0, 255, 255 } && palette[3] == BLACK && rlGetImagePalette(image, palette, 2) == 2 && rlGetImagePalette(image, nullptr, 2) == 0, "rlGetImagePalette");
+    rlDestroyImage(image);
+
+    isSame = true;
+    for (RLPixelFormat format : { RLPF_GRAY_ALPHA8, RLPF_RGB8, RLPF_RGBA8 })
+    {
+        RLImage changed[3];
+        for (RLImage& one : changed)
+        {
+            one = rlNewImage(256, 1, true, WHITE);
+            for (uint32_t i = 0; i < 256; i++)
+                rlSetImagePixel(one, i, 0, format == RLPF_GRAY_ALPHA8 ? RLColor{ (unsigned char)i, (unsigned char)i, (unsigned char)i, 77 } : RLColor{ (unsigned char)i, (unsigned char)(255 - i), 9, 77 });
+            rlConvertImage(&one, format);
+        }
+        RLImage before = rlCopyImage(changed[0]);
+        rlTintImage(changed[0], RLColor{ 100, 100, 100, 128 });
+        rlBrightenImage(changed[1], -0.3f);
+        rlContrastImage(changed[2], 0.4f);
+        for (uint32_t i = 0; i < 256; i++)
+        {
+            RLColor color = rlGetImagePixel(before, i, 0);
+            RLColor tinted = rlColorTint(color, RLColor{ 100, 100, 100, 128 });
+            tinted.A = format == RLPF_RGB8 ? 255 : tinted.A;
+            isSame = isSame && rlGetImagePixel(changed[0], i, 0) == tinted && rlGetImagePixel(changed[1], i, 0) == rlColorBrightness(color, -0.3f) && rlGetImagePixel(changed[2], i, 0) == rlColorContrast(color, 0.4f);
+        }
+        rlDestroyImage(before);
+        for (RLImage& one : changed)
+            rlDestroyImage(one);
+    }
+    Check(isSame, "tint, brightness and contrast of an image are those of its colors");
+
+    // Transparency
+    RLImage mask = NewImageFromLetters("wkw/k.w");
+    image = rlCopyImage(picture);
+    Check(rlMaskImage(&image, mask) && HasLetters(image, "r.b/...") && !rlMaskImage(&image, channel = (rlDestroyImage(channel), rlNewImage(1, 1, true, WHITE))), "rlMaskImage");
+    rlDestroyImage(channel);
+    rlDestroyImage(image);
+    image = rlNewImage(3, 2, false, RED);
+    Check(rlMaskImage(&image, mask) && image.Format == RLPF_RGBA8 && rlGetImagePixel(image, 0, 0) == RED && rlGetImagePixel(image, 1, 0).A == 0, "rlMaskImage adds an alpha");
+    rlDestroyImage(image);
+    rlDestroyImage(mask);
+
+    image = rlNewImage(2, 2, true, RLColor{ 200, 100, 50, 128 });
+    rlPremultiplyImage(image);
+    Check(rlGetImagePixel(image, 1, 1) == RLColor{ 100, 50, 25, 128 }, "rlPremultiplyImage");
+    rlDestroyImage(image);
+
+    // Smooth resizing: even colors stay even, the average stays, and a slope stays a slope
+    image = rlNewImage(37, 23, true, RLColor{ 200, 100, 50, 128 });
+    isRight = rlResizeImage(&image, 100, 5) && image.Width == 100 && image.Height == 5;
+    for (uint32_t i = 0; i < 500; i++)
+        isRight = isRight && IsNear(rlGetImagePixel(image, i % 100, i / 100), RLColor{ 200, 100, 50, 128 }, 1);
+    Check(isRight && !rlResizeImage(&image, 0, 5) && !rlResizeImage(nullptr, 5, 5) && !rlResizeImage(&empty, 5, 5), "rlResizeImage keeps an even color");
+    rlDestroyImage(image);
+
+    image = rlNewImageWhiteNoise(200, 200, 0.3f, 5);
+    int average = GetAverage(image).R;
+    isRight = rlResizeImage(&image, 50, 50) && SDL_abs(GetAverage(image).R - average) <= 2;
+    rlDestroyImage(image);
+    image = rlNewImageGradient(64, 1, 0, BLACK, WHITE);
+    isRight = isRight && rlResizeImage(&image, 256, 1);
+    for (uint32_t i = 8; i < 248; i++)
+        isRight = isRight && SDL_fabsf(rlGetImagePixel(image, i, 0).R - ((i + 0.5f) / 4 - 0.5f) / 63 * 255) <= 1.5f;
+    Check(isRight, "rlResizeImage keeps the average and slopes");
+    rlDestroyImage(image);
+
+    image = rlNewImage(8, 8, true, RLColor{ 0, 255, 0, 0 });
+    rlBeginImage(image);
+    rlDrawRectangle(RLRectangle2F{ 0, 0, 4, 8 }, RLColor{ 255, 0, 0, 255 });
+    rlEndImage();
+    RLImage turned = rlCopyImage(image), blurred = rlCopyImage(image);
+    isRight = rlResizeImage(&image, 31, 17) && rlRotateImage(&turned, 30, RLColor{ 0, 0, 255, 0 }) && rlBlurImage(blurred, 2);
+    bool isMixed = false;
+    for (const RLImage& one : { image, turned, blurred })
+    {
+        for (uint32_t i = 0; i < one.Width * one.Height; i++)
+        {
+            RLColor color = rlGetImagePixel(one, i % one.Width, i / one.Width);
+            isMixed = isMixed || (color.A > 20 && color.A < 230);
+            isRight = isRight && (color.A == 0 || (color.R == 255 && color.G == 0 && color.B == 0));
+        }
+    }
+    Check(isRight && isMixed, "hidden colors of transparent pixels do not show at edges");
+    rlDestroyImage(image);
+    rlDestroyImage(turned);
+    rlDestroyImage(blurred);
+
+    image = rlNewImage(40, 20, false, RED);
+    isRight = rlRotateImage(&image, 30, BLUE) && image.Width == 45 && image.Height == 38 && image.Format == RLPF_RGB8 && rlGetImagePixel(image, 22, 19) == RED && rlGetImagePixel(image, 0, 0) == BLUE;
+    int redPixels = 0;
+    for (uint32_t i = 0; i < image.Width * image.Height; i++)
+        redPixels += rlGetImagePixel(image, i % image.Width, i / image.Width).R > 115;
+    // Clockwise, so the left side goes up
+    Check(isRight && SDL_abs(redPixels - 800) < 25 && rlGetImagePixel(image, 6, 11) == RED && rlGetImagePixel(image, 6, 27) == BLUE && !rlRotateImage(&image, NAN, BLUE), "rlRotateImage");
+    rlDestroyImage(image);
+
+    image = rlNewImage(41, 41, false, BLACK);
+    rlSetImagePixel(image, 20, 20, WHITE);
+    isRight = rlBlurImage(image, 0) && rlGetImagePixel(image, 20, 20) == WHITE && rlBlurImage(image, 4);
+    int light = 0;
+    for (uint32_t i = 0; i < 41 * 41; i++)
+        light += rlGetImagePixel(image, i % 41, i / 41).R;
+    int peak = rlGetImagePixel(image, 20, 20).R;
+    // The bell curve is 255 / (2 pi 2 2) at its top
+    Check(isRight && peak == 10 && rlGetImagePixel(image, 17, 20) == rlGetImagePixel(image, 20, 23) && SDL_abs(light - 255) < 40 && rlBlurImage(image, 1e30f) && !rlBlurImage(image, NAN), "rlBlurImage");
+    rlDestroyImage(image);
+
+    const float same[1] = { 1 };
+    const float moveLeft[9] = { 0, 0, 0, 0, 0, 1, 0, 0, 0 };
+    const float sharpen[9] = { 0, -1, 0, -1, 5, -1, 0, -1, 0 };
+    image = NewImageFromLetters("rgb/wkr");
+    RLImage original = rlCopyImage(image);
+    isRight = rlFilterImage(image, same, 1) && IsSameImage(image, original) && rlFilterImage(image, moveLeft, 3) && HasLetters(image, "gbb/krr");
+    rlDestroyImage(image);
+    rlDestroyImage(original);
+    image = rlNewImage(9, 9, true, RLColor{ 90, 80, 70, 60 });
+    Check(isRight && rlFilterImage(image, sharpen, 3) && rlGetImagePixel(image, 0, 0) == RLColor{ 90, 80, 70, 60 } && !rlFilterImage(image, sharpen, 2) && !rlFilterImage(image, nullptr, 3), "rlFilterImage");
+    rlDestroyImage(image);
+
+    // Few colors, but the same brightness from further away
+    image = rlNewImageGradient(128, 128, 90, RLColor{ 20, 40, 60, 255 }, RLColor{ 220, 180, 90, 255 });
+    RLColor wanted = GetAverage(image);
+    RLColor many[64];
+    isRight = rlDitherImage(image, 2, 1, 2, 8) && rlGetImagePalette(image, many, 64) <= 32 && IsNear(GetAverage(image), wanted, 3);
+    for (uint32_t i = 0; i < 128 * 128; i++)
+    {
+        RLColor color = rlGetImagePixel(image, i % 128, i / 128);
+        isRight = isRight && color.R % 85 == 0 && color.G % 255 == 0 && color.B % 85 == 0 && color.A == 255;
+    }
+    Check(isRight && !rlDitherImage(image, 0, 8, 8, 8) && !rlDitherImage(image, 9, 8, 8, 8), "rlDitherImage");
+    rlDestroyImage(image);
+
+    // New images
+    image = rlNewImageGradient(11, 5, 0, RED, BLUE);
+    RLImage down = rlNewImageGradient(5, 11, 90, RED, BLUE);
+    Check(rlGetImagePixel(image, 0, 4) == RED && rlGetImagePixel(image, 10, 0) == BLUE && IsNear(rlGetImagePixel(image, 5, 2), rlColorLerp(RED, BLUE, 0.5f), 1)
+        && rlRotateImageLeft(&down) && IsNear(rlGetImagePixel(down, 0, 2), RED, 0) && IsNear(rlGetImagePixel(down, 10, 2), BLUE, 0), "rlNewImageGradient");
+    rlDestroyImage(image);
+    rlDestroyImage(down);
+
+    image = rlNewImageGradientRadial(41, 61, 0.5f, WHITE, BLACK);
+    RLImage square = rlNewImageGradientSquare(41, 61, 0.5f, WHITE, BLACK);
+    Check(rlGetImagePixel(image, 20, 30) == WHITE && rlGetImagePixel(image, 20, 38) == WHITE && rlGetImagePixel(image, 20, 5) == BLACK && IsNear(rlGetImagePixel(image, 5, 30), RLColor{ 137, 137, 137, 255 }, 2)
+        && rlGetImagePixel(square, 20, 30) == WHITE && rlGetImagePixel(square, 20, 44) == WHITE && rlGetImagePixel(square, 20, 0).R < 10 && rlGetImagePixel(square, 0, 0).R < 15, "gradients around the middle");
+    rlDestroyImage(image);
+    rlDestroyImage(square);
+
+    image = rlNewImageChecked(5, 3, 2, 1, WHITE, BLACK);
+    Check(HasLetters(image, "wwkkw/kkwwk/wwkkw") && !rlNewImageChecked(5, 3, 0, 1, WHITE, BLACK).Pixels, "rlNewImageChecked");
+    rlDestroyImage(image);
+
+    image = rlNewImageWhiteNoise(256, 256, 0.25f, 1);
+    RLImage again = rlNewImageWhiteNoise(256, 256, 0.25f, 1), other = rlNewImageWhiteNoise(256, 256, 0.25f, 2);
+    Check(SDL_abs(GetAverage(image).R - 64) < 3 && IsSameImage(image, again) && !IsSameImage(image, other), "rlNewImageWhiteNoise");
+    rlDestroyImage(image);
+    rlDestroyImage(again);
+    rlDestroyImage(other);
+
+    image = rlNewImagePerlinNoise(200, 100, RLPoint2F{ 0, 0 }, 32, 3);
+    other = rlNewImagePerlinNoise(100, 100, RLPoint2F{ 100, 0 }, 32, 3);
+    RLImage half = rlCopyImageArea(image, RLRectangle2F{ 100, 0, 100, 100 });
+    int lowest = 255, highest = 0, largestStep = 0;
+    for (uint32_t i = 1; i < 200 * 100; i++)
+    {
+        int value = rlGetImagePixel(image, i % 200, i / 200).R;
+        lowest = SDL_min(lowest, value);
+        highest = SDL_max(highest, value);
+        if (i % 200 != 0)
+            largestStep = SDL_max(largestStep, SDL_abs(value - rlGetImagePixel(image, i % 200 - 1, i / 200).R));
+    }
+    Check(IsSameImage(half, other) && lowest < 70 && highest > 185 && largestStep < 40 && SDL_abs(GetAverage(image).R - 128) < 25 && !rlNewImagePerlinNoise(8, 8, RLPoint2F{ 0, 0 }, 0, 1).Pixels, "rlNewImagePerlinNoise");
+    rlDestroyImage(image);
+    rlDestroyImage(other);
+    rlDestroyImage(half);
+
+    image = rlNewImageCellular(160, 160, 32, 4);
+    lowest = 255;
+    for (uint32_t i = 0; i < 160 * 160; i++)
+        lowest = SDL_min(lowest, rlGetImagePixel(image, i % 160, i / 160).R);
+    Check(lowest < 10 && GetAverage(image).R > 60 && GetAverage(image).R < 180 && !rlNewImageCellular(8, 8, 0, 4).Pixels, "rlNewImageCellular");
+    rlDestroyImage(image);
+
+    image = rlNewImageText(nullptr, "Ag", 20, RED);
+    RLVector2F textSize = rlMeasureText(nullptr, "Ag", 20);
+    visible = rlGetImageVisibleArea(image, 0);
+    Check(image.Width == (uint32_t)textSize.X && image.Height == (uint32_t)textSize.Y && visible.Width > 10 && visible.Height > 12 && IsNear(rlGetImagePixel(image, (uint32_t)visible.X + 4, (uint32_t)visible.Y), RED, 0)
+        && !rlNewImageText(nullptr, "", 20, RED).Pixels && !rlNewImageText(nullptr, nullptr, 20, RED).Pixels && !rlNewImageText(nullptr, "A", NAN, RED).Pixels, "rlNewImageText without a window");
+    rlDestroyImage(image);
+
+    for (RLImage none : { rlNewImageGradient(0, 5, 0, RED, RED), rlNewImageGradientRadial(5, 0, 0, RED, RED), rlNewImageWhiteNoise(0xffffffffu, 0xffffffffu, 1, 1) })
+        isRight = isRight && !none.Pixels;
+    rlTintImage(empty, RED);
+    rlInvertImage(empty);
+    rlFlipImageHorizontal(empty);
+    rlFlipImageVertical(empty);
+    rlPremultiplyImage(empty);
+    rlReplaceImageColor(empty, RED, BLUE);
+    Check(isRight && !rlBlurImage(empty, 2) && !rlFilterImage(empty, same, 1) && !rlDitherImage(empty, 8, 8, 8, 8) && !rlConvertImage(nullptr, RLPF_RGB8) && !rlMaskImage(nullptr, picture) && !rlCropImageBorder(nullptr, 0), "image functions refuse empty images");
+
+    rlDestroyImage(picture);
+}
+
+// Drawing without a window
+static void TestImageDrawing()
+{
+    RLImage image = rlNewImage(6, 4, true, BLANK);
+    rlBeginImage(image);
+    rlClearBackground(BLACK);
+    rlDrawRectangle(RLRectangle2F{ 1, 1, 3, 2 }, RLColor{ 255, 0, 0, 255 });
+    rlDrawPixel(RLPoint2F{ 5, 3 }, WHITE);
+    rlDrawRectangle(RLRectangle2F{ -1e7f, 0, 2e7f, 1 }, RLColor{ 0, 0, 255, 255 });
+    rlDrawRectangle(RLRectangle2F{ NAN, 0, 5, 5 }, WHITE);
+    rlDrawRectangle(RLRectangle2F{ 0, 0, INFINITY, 5 }, WHITE);
+    rlDrawTriangle(RLPoint2F{ 2, 2 }, RLPoint2F{ 2, 2 }, RLPoint2F{ 5, 5 }, WHITE);
+    rlEndImage();
+    Check(HasLetters(image, "bbbbbb/krrrkk/krrrkk/kkkkkw"), "drawing to an image");
+
+    rlDrawRectangle(RLRectangle2F{ 0, 0, 6, 4 }, WHITE);
+    rlBeginImage(RLImage{});
+    rlDrawRectangle(RLRectangle2F{ 0, 0, 6, 4 }, WHITE);
+    rlEndImage();
+    Check(HasLetters(image, "bbbbbb/krrrkk/krrrkk/kkkkkw"), "drawing after rlEndImage does not change the image");
+
+    rlBeginImage(image);
+    rlBeginScissor(RLRectangle2F{ NAN, NAN, 5, 5 });
+    rlDrawRectangle(RLRectangle2F{ 0, 0, 6, 4 }, WHITE);
+    rlBeginScissor(RLRectangle2F{ -INFINITY, -9, INFINITY, 5 });
+    rlDrawRectangle(RLRectangle2F{ 0, 0, 6, 4 }, WHITE);
+    rlEndImage();
+    Check(HasLetters(image, "bbbbbb/krrrkk/krrrkk/kkkkkw"), "an impossible scissor leaves nothing to draw in");
+
+    RLImage other = NewImageFromLetters("rg/b.");
+    RLTexture texture = rlMakeImageTexture(&other);
+    texture.Filter = RLTF_NEAREST;
+    Check(!texture.Texture && texture.Bounds.Width == 2 && !rlMakeImageTexture(nullptr).Image, "rlMakeImageTexture");
+
+    // The state of each image is its own, and comes back after text was made in between
+    rlBeginImage(image);
+    rlClearBackground(BLANK);
+    rlBeginScissor(RLRectangle2F{ 0, 0, 5, 4 });
+    RLCamera2D camera = {};
+    camera.Offset = RLPoint2F{ 1, 0 };
+    camera.Zoom = 2;
+    rlBeginCamera2D(camera);
+    rlDestroyImage(rlNewImageText(nullptr, "A", 10, RED));
+    rlDrawTextureAtPosition(texture, RLPoint2F{ 0, 0 }, WHITE);
+    rlDrawTextureAtPosition(rlMakeImageTexture(&image), RLPoint2F{ 0, 0 }, WHITE);
+    rlDrawRectangle(RLRectangle2F{ 1, 1, 50, 1 }, WHITE);
+    rlEndCamera2D();
+    rlEndImage();
+    Check(HasLetters(image, ".rrgg./.rrgg./.bbww./.bbww."), "images on images, with a camera and a scissor");
+
+    rlBeginImage(image);
+    rlClearBackground(BLANK);
+    rlDrawTextureRect(texture, RLRectangle2F{ 0, 0, -2, 2 }, RLRectangle2F{ 0, 0, 2, 2 }, WHITE);
+    texture.Wrap = RLTW_REPEAT;
+    rlDrawTextureRect(texture, RLRectangle2F{ 0, 0, 4, 2 }, RLRectangle2F{ 2, 2, 4, 2 }, WHITE);
+    texture.Wrap = RLTW_MIRROR;
+    rlDrawTextureRect(texture, RLRectangle2F{ -2, 0, 4, 1 }, RLRectangle2F{ 2, 0, 4, 1 }, WHITE);
+    rlEndImage();
+    Check(HasLetters(image, "grgrrg/.b..../..rgrg/..b.b."), "flipped, repeated and mirrored images");
+    rlDestroyImage(image);
+
+    // The same in every format, as far as that is possible
+    bool isRight = true;
+    for (RLPixelFormat format : { RLPF_GRAY8, RLPF_GRAY_ALPHA8, RLPF_RGB8, RLPF_RGBA8 })
+    {
+        image = rlNewImage(4, 4, true, BLACK);
+        rlConvertImage(&image, format);
+        rlBeginImage(image);
+        rlDrawRectangle(RLRectangle2F{ 0, 0, 2, 4 }, RLColor{ 255, 255, 255, 128 });
+        rlBeginBlendMode(RLBM_REPLACE);
+        rlDrawRectangle(RLRectangle2F{ 2, 0, 1, 4 }, RLColor{ 255, 255, 255, 64 });
+        rlEndBlendMode();
+        rlEndImage();
+        bool hasAlpha = format == RLPF_GRAY_ALPHA8 || format == RLPF_RGBA8;
+        isRight = isRight && rlGetImagePixel(image, 1, 2) == RLColor{ 128, 128, 128, 255 } && rlGetImagePixel(image, 2, 2) == RLColor{ 255, 255, 255, (unsigned char)(hasAlpha ? 64 : 255) } && rlGetImagePixel(image, 3, 2) == BLACK;
+        rlDestroyImage(image);
+    }
+    Check(isRight, "drawing to images of all formats");
+    rlDestroyImage(other);
+
+    // Triangles that share edges leave no gaps and do not overlap
+    image = rlNewImage(100, 100, true, BLANK);
+    rlBeginImage(image);
+    rlDrawCircle(RLPoint2F{ 50.3f, 49.6f }, 40, RLColor{ 255, 255, 255, 100 });
+    rlDrawLineStrip(nullptr, 0, false, 1, RED);
+    rlEndImage();
+    int covered = 0;
+    isRight = true;
+    for (uint32_t i = 0; i < 100 * 100; i++)
+    {
+        int alpha = rlGetImagePixel(image, i % 100, i / 100).A;
+        isRight = isRight && (alpha == 0 || alpha == 100);
+        covered += alpha == 100;
+    }
+    Check(isRight && SDL_abs(covered - 5026) < 30, "a transparent circle is even");
+    rlDestroyImage(image);
+}
+
+typedef void (*DrawFunction)(const RLTexture* textures);
+
+// Draws the same to an image and with the GPU, and returns how many pixels are different
+static int CompareWithGPU(DrawFunction draw, const RLTexture* imageTextures, const RLTexture* gpuTextures, RLColor background)
+{
+    RLImage image = rlNewImage(200, 150, true, BLANK);
+    rlBeginImage(image);
+    rlClearBackground(background);
+    draw(imageTextures);
+    rlEndImage();
+
+    RLRenderTarget target = rlCreateRenderTargetMultisampled(200, 150, 1);
+    rlBeginRenderTarget(target);
+    rlClearBackground(background);
+    draw(gpuTextures);
+    rlEndRenderTarget();
+    RLImage expected = rlLoadImageFromTexture(target.Texture);
+    rlDestroyRenderTarget(target);
+
+    // The color of what is almost transparent is not exact
+    int different = expected.Pixels ? 0 : 1000000;
+    for (uint32_t i = 0; expected.Pixels && i < 200 * 150; i++)
+    {
+        RLColor a = rlGetImagePixel(image, i % 200, i / 200), b = rlGetImagePixel(expected, i % 200, i / 200);
+        for (RLColor* color : { &a, &b })
+        {
+            color->R = (unsigned char)(color->R * color->A / 255);
+            color->G = (unsigned char)(color->G * color->A / 255);
+            color->B = (unsigned char)(color->B * color->A / 255);
+        }
+        different += !IsNear(a, b, 2);
+    }
+    rlDestroyImage(image);
+    rlDestroyImage(expected);
+    return different;
+}
+
+static void DrawShapesForComparison(const RLTexture*)
+{
+    const RLPoint2F points[] = { { 10.2f, 100 }, { 40, 60.7f }, { 77.7f, 130 }, { 110, 70 }, { 150, 120.1f }, { 190, 64 } };
+    rlDrawCircle(RLPoint2F{ 40.3f, 40.2f }, 30, RLColor{ 255, 0, 0, 200 });
+    rlDrawRectangleRounded(RLRectangle2F{ 60.5f, 10.25f, 70, 50 }, 12, BLUE);
+    rlDrawRectangleRotated(RLRectangle2F{ 130, 20, 50, 30 }, 33, RLPoint2F{ 25, 15 }, RLColor{ 0, 200, 0, 99 });
+    rlDrawCircleGradient(RLPoint2F{ 160, 110 }, 35, WHITE, RLColor{ 0, 0, 0, 30 });
+    rlDrawRectangleGradient(RLRectangle2F{ 5, 90, 80, 50 }, RED, GREEN, BLUE, BLANK);
+    rlDrawSplineCatmullRom(points, 6, 5, ORANGE);
+    rlDrawLineStrip(points, 6, false, 1, WHITE);
+    rlDrawRing(RLPoint2F{ 100, 75 }, 20, 30, 20, 290, RLColor{ 255, 255, 0, 128 });
+    rlDrawPolygonOutline(RLPoint2F{ 100, 75 }, 5, 60, 10, 3, PURPLE);
+    rlDrawEllipse(RLPoint2F{ 30, 75 }, RLVector2F{ 25, 8 }, RLColor{ 90, 90, 255, 180 });
+    rlDrawTriangleGradient(RLPoint2F{ 90, 140 }, RLPoint2F{ 120, 90 }, RLPoint2F{ 145, 148 }, RED, GREEN, BLUE);
+}
+
+static void DrawTexturesForComparison(const RLTexture* textures)
+{
+    RLTexture smooth = textures[0], hard = textures[0];
+    hard.Filter = RLTF_NEAREST;
+    rlDrawTexture(smooth, RLRectangle2F{ 5, 5, 64, 48 }, WHITE);
+    rlDrawTexture(hard, RLRectangle2F{ 80, 5, 64, 48 }, RLColor{ 255, 200, 100, 200 });
+    rlDrawTextureRect(smooth, RLRectangle2F{ 3, 2, 7, 5 }, RLRectangle2F{ 150, 5, 45, 50 }, WHITE);
+    RLTransform2D transform = { { 30, 80 }, 25, { 2, -2 } };
+    rlDrawTextureAtTransform(smooth, transform, RLPoint2F{ 10, 10 }, WHITE);
+    smooth.Wrap = RLTW_REPEAT;
+    rlDrawTextureRect(smooth, RLRectangle2F{ -5, -5, 60, 40 }, RLRectangle2F{ 80, 65, 110, 70 }, RLColor{ 255, 255, 255, 180 });
+    rlDrawTextureNinePatch(textures[0], textures[0].Bounds, RLBorder{ 4, 4, 4, 4 }, RLRectangle2F{ 10, 115, 60, 30 }, WHITE);
+}
+
+static void DrawTextForComparison(const RLTexture*)
+{
+    rlDrawText(nullptr, "The quick brown\nfox 123", RLPoint2F{ 5, 5 }, 20, WHITE);
+    rlDrawText(nullptr, "jumps over", RLPoint2F{ 5.3f, 60.6f }, 10, RLColor{ 255, 0, 0, 128 });
+    rlDrawTextRotated(nullptr, "the lazy dog", RLPoint2F{ 40, 80 }, 20, 20, RLPoint2F{ 0, 0 }, YELLOW);
+}
+
+static void DrawBlendingForComparison(const RLTexture*)
+{
+    RLCamera2D camera = {};
+    camera.Offset = RLPoint2F{ 100, 75 };
+    camera.Target = RLPoint2F{ 50, 50 };
+    camera.Rotation = 15;
+    camera.Zoom = 1.3f;
+    rlDrawRectangleGradient(RLRectangle2F{ 0, 0, 200, 150 }, RED, GREEN, BLUE, WHITE);
+    rlBeginCamera2D(camera);
+    for (int mode = 0; mode < RLBM_MAX; mode++)
+    {
+        rlBeginBlendMode((RLBlendMode)mode);
+        rlDrawRectangle(RLRectangle2F{ mode * 20.0f, 10, 15, 80 }, RLColor{ 200, 150, 100, 130 });
+        rlDrawCircle(RLPoint2F{ 50, 50 }, 12, RLColor{ 60, 90, 220, 90 });
+    }
+    rlEndBlendMode();
+    rlEndCamera2D();
+    rlBeginScissor(RLRectangle2F{ 20.4f, 20.6f, 30, 30 });
+    rlDrawRectangle(RLRectangle2F{ 0, 0, 200, 150 }, RLColor{ 255, 255, 255, 128 });
+    rlEndScissor();
+}
+
+static void TestImageDrawingOnGPU()
+{
+    RLImage picture = rlNewImageGradient(16, 12, 30, RLColor{ 255, 40, 0, 255 }, RLColor{ 0, 80, 255, 60 });
+    rlSetImagePixel(picture, 5, 5, WHITE);
+    rlSetImagePixel(picture, 6, 5, BLANK);
+    RLTexture fromImage = rlMakeImageTexture(&picture);
+    RLTexture onGPU = rlLoadTextureFromImage(picture);
+
+    const struct { const char* Name; DrawFunction Draw; } pictures[] =
+    {
+        { "shapes", DrawShapesForComparison }, { "textures", DrawTexturesForComparison }, { "text", DrawTextForComparison }, { "blending", DrawBlendingForComparison }
+    };
+    for (const auto& one : pictures)
+    {
+        int different = CompareWithGPU(one.Draw, &fromImage, &onGPU, BLANK);
+        int differentOpaque = CompareWithGPU(one.Draw, &fromImage, &onGPU, DARKGRAY);
+        printf("     %s: %d and %d of 30000 pixels are different from the GPU\n", one.Name, different, differentOpaque);
+        Check(different <= 30 && differentOpaque <= 30, "drawing to an image looks the same as with the GPU");
+    }
+
+    // Pixels of other textures come from the GPU
+    int different = CompareWithGPU(DrawTexturesForComparison, &onGPU, &onGPU, BLANK);
+    Check(different <= 30, "textures in images");
+
+    // A render target goes on after an image, and what was drawn to it is there when it is drawn to an image
+    RLRenderTarget target = rlCreateRenderTargetMultisampled(8, 8, 1);
+    RLImage image = rlNewImage(8, 8, true, BLANK);
+    rlBeginRenderTarget(target);
+    rlClearBackground(BLANK);
+    rlBeginScissor(RLRectangle2F{ 0, 0, 4, 8 });
+    rlDrawRectangle(RLRectangle2F{ 0, 0, 8, 4 }, RED);
+    rlBeginImage(image);
+    rlDrawTextureAtPosition(target.Texture, RLPoint2F{ 1, 0 }, WHITE);
+    rlDrawRectangle(RLRectangle2F{ 7, 7, 1, 1 }, GREEN);
+    rlEndImage();
+    rlDrawRectangle(RLRectangle2F{ 0, 4, 8, 4 }, BLUE);
+    rlEndRenderTarget();
+    RLImage result = rlLoadImageFromTexture(target.Texture);
+    Check(rlGetImagePixel(image, 1, 0) == RED && rlGetImagePixel(image, 4, 3) == RED && rlGetImagePixel(image, 5, 0) == BLANK && rlGetImagePixel(image, 7, 7) == GREEN
+        && rlGetImagePixel(result, 3, 0) == RED && rlGetImagePixel(result, 3, 7) == BLUE && rlGetImagePixel(result, 7, 7) == BLANK, "a render target goes on after an image");
+    rlDestroyImage(result);
+
+    // Destroying the target that comes after the image does not stop drawing to the image
+    rlBeginRenderTarget(target);
+    rlBeginImage(image);
+    rlDestroyRenderTarget(target);
+    rlDrawRectangle(RLRectangle2F{ 0, 0, 1, 1 }, GOLD);
+    rlEndImage();
+    Check(rlGetImagePixel(image, 0, 0) == GOLD, "an image goes on after the target behind it is destroyed");
+
+    // 3D does nothing, and a texture that is only an image does nothing in the window
+    rlBeginImage(image);
+    rlClearBackground(BLACK);
+    RLCamera3D camera = {};
+    camera.Position = RLPoint3F{ 0, 0, 5 };
+    camera.Up = RLVector3F{ 0, 1, 0 };
+    camera.FieldOfView = 60;
+    rlBeginCamera3D(&camera);
+    rlDrawCube(RLPoint3F{ 0, 0, 0 }, RLVector3F{ 4, 4, 4 }, WHITE);
+    rlClearDepth();
+    rlEndCamera3D();
+    rlEndFrame();
+    rlClearBackground(BLUE);
+    rlDrawTexture(fromImage, RLRectangle2F{ 0, 0, 50, 50 }, WHITE);
+    RLImage window = rlTakeScreenshot();
+    Check(GetAverage(image) == BLACK && At(window, 10, 10) == BLUE, "what can not be drawn is left out, and the frame ends an image");
+    rlEndFrame();
+
+    rlDestroyImage(window);
+    rlDestroyImage(image);
+    rlDestroyImage(picture);
+    rlDestroyTexture(onGPU);
+}
+
+// Four pictures of 4 x 4 pixels. After the second and the third it goes back to the picture before.
+static void TestImageAnimation()
+{
+    static const unsigned char file[] =
+    {
+        71, 73, 70, 56, 57, 97, 4, 0, 4, 0, 145, 0, 0, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 33, 249, 4, 4, 10, 0, 0,
+        0, 44, 0, 0, 0, 0, 4, 0, 4, 0, 0, 2, 10, 76, 152, 48, 97, 194, 132, 9, 19, 38, 5, 0, 33, 249, 4, 12, 20, 0, 0, 0,
+        44, 0, 0, 0, 0, 2, 0, 2, 0, 0, 2, 3, 148, 40, 21, 0, 33, 249, 4, 12, 30, 0, 0, 0, 44, 2, 0, 2, 0, 2, 0, 2,
+        0, 0, 2, 3, 220, 184, 21, 0, 33, 249, 4, 4, 40, 0, 0, 0, 44, 0, 0, 3, 0, 1, 0, 1, 0, 0, 2, 2, 84, 1, 0, 59
+    };
+    RLImageAnimation animation = rlLoadImageAnimationFromMemory(file, sizeof(file));
+    Check(animation.ImageCount == 4 && HasLetters(animation.Images[0], "rrrr/rrrr/rrrr/rrrr") && HasLetters(animation.Images[1], "ggrr/ggrr/rrrr/rrrr")
+        && HasLetters(animation.Images[2], "rrrr/rrrr/rrbb/rrbb") && HasLetters(animation.Images[3], "rrrr/rrrr/rrrr/grrr")
+        && SDL_fabsf(animation.Durations[0] - 0.1f) < 0.001f && SDL_fabsf(animation.Durations[3] - 0.4f) < 0.001f, "rlLoadImageAnimation");
+
+    // Other files have one picture, and go through memory both ways
+    bool isRight = true;
+    for (const char* format : { ".png", ".TGA", ".bmp", ".jpg" })
+    {
+        size_t size = 0;
+        void* saved = rlSaveImageToMemory(animation.Images[0], format, &size);
+        RLImageAnimation loaded = rlLoadImageAnimationFromMemory(saved, size);
+        isRight = isRight && saved && size > 20 && loaded.ImageCount == 1 && loaded.Durations[0] == 0 && IsNear(rlGetImagePixel(loaded.Images[0], 2, 2), RLColor{ 255, 0, 0, 255 }, 4);
+        rlDestroyImageAnimation(loaded);
+        rlMemFree(saved);
+    }
+    size_t size = 5;
+    Check(isRight && !rlSaveImageToMemory(animation.Images[0], ".xyz", &size) && size == 0 && !rlSaveImageToMemory(RLImage{}, ".png", &size) && !rlSaveImageToMemory(animation.Images[0], ".png", nullptr), "rlSaveImageToMemory");
+    rlDestroyImageAnimation(animation);
+
+    const std::string path = TestPath(".gif");
+    SDL_SaveFile(path.c_str(), file, sizeof(file));
+    animation = rlLoadImageAnimation(path.c_str());
+    SDL_RemovePath(path.c_str());
+    RLImageAnimation cut = rlLoadImageAnimationFromMemory(file, 80);
+    Check(animation.ImageCount == 4 && cut.ImageCount >= 1 && cut.ImageCount < 4 && !rlLoadImageAnimation("no such file.gif").Images && !rlLoadImageAnimationFromMemory(file, 8).Images && !rlLoadImageAnimationFromMemory(nullptr, 8).Images, "animations from files, and damaged ones");
+    rlDestroyImageAnimation(animation);
+    rlDestroyImageAnimation(cut);
+}
+
 int main()
 {
     TestTypes();
     TestClipboard();
+    TestImageEditing();
+    TestImageDrawing();
+    TestImageAnimation();
 
     rlSetWindowSize(RLVector2F{ 10, 10 });
     rlSetWindowFlags(RLWF_FULLSCREEN, true);
@@ -3287,6 +3930,7 @@ int main()
     TestMipmaps();
     TestNinePatch();
     TestImageSaving();
+    TestImageDrawingOnGPU();
     TestCamera3D();
     TestShapes3D();
     TestDrawing3D();

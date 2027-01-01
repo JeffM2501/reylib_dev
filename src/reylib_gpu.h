@@ -71,6 +71,14 @@ void rlGpuDestroyTarget(RLGpuTarget* target);
 void rlGpuSetTarget(RLGpuTarget* target);
 void rlGpuSetBlendMode(RLBlendMode mode);
 
+// Draws to an image in CPU memory until it is turned off with NULL, or until there is another target. This also works without a device.
+// Begins without transform, blend mode and scissor, those from before come back after it. 3D and shaders do nothing.
+void rlGpuSetImage(const RLImage* image);
+
+// For functions of the library that draw to an image of their own. Everything is as before afterwards, also another image.
+void rlGpuBeginOwnImage(const RLImage* image);
+void rlGpuEndOwnImage(void);
+
 // In coordinates of the target, the transform does not apply. NULL turns it off.
 void rlGpuSetScissor(const RLRectangle2F* scissor);
 

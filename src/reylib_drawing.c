@@ -84,7 +84,7 @@ static void MakeTextureQuad(RLGpuVertex corners[4], const RLTexture* texture, RL
 
 static void DrawTextureQuad(const RLTexture* texture, RLRectangle2F sourceRect, RLRectangle2F destRect, float rotation, RLPoint2F pivot, RLColor tint)
 {
-    if (texture->Texture == NULL)
+    if (texture->Texture == NULL && texture->Image == NULL)
         return;
 
     RLGpuVertex corners[4];

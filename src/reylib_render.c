@@ -51,6 +51,16 @@ void rlEndRenderTarget(void)
     rlGpuSetTarget(NULL);
 }
 
+void rlBeginImage(RLImage image)
+{
+    rlGpuSetImage(&image);
+}
+
+void rlEndImage(void)
+{
+    rlGpuSetImage(NULL);
+}
+
 void rlBeginBlendMode(RLBlendMode mode)
 {
     rlGpuSetBlendMode(mode);

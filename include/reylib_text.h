@@ -52,7 +52,7 @@ extern "C" {            // Prevents name mangling of functions
         uint32_t KerningCount;
     }RLFont;
 
-    // Returns NULL before the app has started. Must not be destroyed.
+    // Before the app has started it can only be drawn to images, see rlBeginImage. Must not be destroyed.
     RL_API const RLFont* rlGetDefaultFont(void);
 
     // Also clears the structure, so doing it twice is safe

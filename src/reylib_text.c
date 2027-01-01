@@ -14,6 +14,7 @@
 //----------------------------------------------------------------------------------
 
 static RLFont DefaultFont = { 0 };
+static RLImage DefaultFontImage = { 0 };        // For drawing to images
 
 static bool IsDefaultFontPixel(uint32_t glyph, uint32_t x, uint32_t y)
 {
@@ -64,20 +65,16 @@ static bool CreateDefaultFont(void)
         glyphs[i].Advance = (float)(right - left + 1);
     }
 
-    RLTexture texture = { 0 };
-    if (image.Pixels && glyphs)
-        texture = rlLoadTextureFromImage(image);
-    rlDestroyImage(image);
-
-    if (!texture.Texture)
+    if (!image.Pixels || !glyphs)
     {
+        rlDestroyImage(image);
         rlMemFree(glyphs);
         return false;
     }
 
-    texture.Filter = RLTF_NEAREST;
-
-    DefaultFont.Texture = texture;
+    DefaultFontImage = image;
+    DefaultFont.Texture = rlMakeImageTexture(&DefaultFontImage);
+    DefaultFont.Texture.Filter = RLTF_NEAREST;
     DefaultFont.Size = 10;
     DefaultFont.LineHeight = 12;
     DefaultFont.Glyphs = glyphs;
@@ -87,8 +84,16 @@ static bool CreateDefaultFont(void)
 
 const RLFont* rlGetDefaultFont(void)
 {
-    if (!DefaultFont.Glyphs && (!rlGpuState.Device || !CreateDefaultFont()))
+    if (!DefaultFont.Glyphs && !CreateDefaultFont())
         return NULL;
+
+    // Without a window it can only be drawn to images
+    if (!DefaultFont.Texture.Texture && rlGpuState.Device)
+    {
+        RLTexture texture = rlLoadTextureFromImage(DefaultFontImage);
+        DefaultFont.Texture.Texture = texture.Texture;
+        DefaultFont.Texture.MipmapCount = texture.MipmapCount;
+    }
 
     return &DefaultFont;
 }
@@ -104,6 +109,8 @@ static void FreeFont(RLFont* font)
 void rlShutdownText(void)
 {
     FreeFont(&DefaultFont);
+    rlDestroyImage(DefaultFontImage);
+    DefaultFontImage = (RLImage){ 0 };
 }
 
 void rlDestroyFont(RLFont* font)
@@ -247,7 +254,7 @@ static TextPlacement MakePlacement(const RLFont* font, RLPoint2F position, float
 
 static void DrawGlyph(const RLFont* font, const RLGlyph* glyph, RLPoint2F position, const TextPlacement* placement, RLColor color)
 {
-    if (glyph->Source.Width <= 0 || glyph->Source.Height <= 0 || !font->Texture.Texture)
+    if (glyph->Source.Width <= 0 || glyph->Source.Height <= 0 || (!font->Texture.Texture && !font->Texture.Image))
         return;
 
     float left = (position.X + glyph->Offset.X) * placement->Scale;

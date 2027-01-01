@@ -48,6 +48,18 @@ RLImage rlLoadImageFromTexture(RLTexture texture)
     return rlGpuReadTexture(&texture);
 }
 
+RLTexture rlMakeImageTexture(const RLImage* image)
+{
+    RLTexture texture = { 0 };
+    if (!image || !image->Pixels)
+        return texture;
+
+    texture.Bounds.Width = (float)image->Width;
+    texture.Bounds.Height = (float)image->Height;
+    texture.Image = image;
+    return texture;
+}
+
 void rlDestroyTexture(RLTexture texture)
 {
     rlGpuReleaseTexture((SDL_GPUTexture*)texture.Texture);

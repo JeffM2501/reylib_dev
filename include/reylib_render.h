@@ -35,6 +35,19 @@ extern "C" {            // Prevents name mangling of functions
     RL_API void rlBeginRenderTarget(RLRenderTarget target);
     RL_API void rlEndRenderTarget(void);
 
+    // Everything 2D between these is drawn to an image in CPU memory: rlClearBackground, shapes, splines, text and textures,
+    // also with a 2D camera, blend mode or scissor. Works without a window and in all pixel formats.
+    // For large pictures or many shapes a render target is much faster.
+    //
+    //  - Begins without a camera, blend mode or scissor. Those from before come back at the end.
+    //  - Edges are not smoothed. For that, draw at twice the size and use rlResizeImage.
+    //  - Images are drawn with rlMakeImageTexture. Other textures work too, but getting their pixels from the GPU is slow.
+    //    The built-in font does not need that.
+    //  - 3D and custom shaders do nothing.
+    //  - A second rlBeginImage replaces the first, and so does a render target.
+    RL_API void rlBeginImage(RLImage image);
+    RL_API void rlEndImage(void);
+
     // How new colors are combined with the ones that are already there
     typedef enum RLBlendMode
     {

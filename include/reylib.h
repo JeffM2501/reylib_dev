@@ -13,6 +13,7 @@
 #include "reylib_display.h"
 #include "reylib_drawing.h"
 #include "reylib_image.h"
+#include "reylib_image_editing.h"
 #include "reylib_memory.h"
 #include "reylib_meshes.h"
 #include "reylib_lights.h"

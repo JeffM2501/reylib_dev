@@ -259,6 +259,24 @@ rlDrawTextureNinePatch(panel, panel.Bounds, border, (RLRectangle2F){ 20, 20, 300
 ```
 `rlUpdateTexture` replaces the pixels of a texture. `rlLoadTextureFromImageWithMipmaps` is for textures that are drawn much smaller than they are.
 
+Changing images
+---------------
+Images are pixels in CPU memory. They can be made, changed and drawn to without a window, for tools, or before they become textures.
+```c
+RLImage icon = rlLoadImageFile("resources/photo.jpg");
+rlCropImage(&icon, (RLRectangle2F){ 100, 50, 512, 512 });
+rlResizeImage(&icon, 64, 64);
+
+rlBeginImage(icon);                     // everything 2D works here: shapes, text, cameras, blend modes...
+rlDrawCircle((RLPoint2F){ 52, 52 }, 10, RED);
+rlDrawText(NULL, "3", (RLPoint2F){ 50, 47 }, 10, WHITE);
+rlEndImage();
+
+RLTexture texture = rlLoadTextureFromImage(icon);
+rlDestroyImage(icon);
+```
+`reylib_image_editing.h` also has rotating, blurring, masks, colors, gradients and noise. To draw one image to another, use `rlMakeImageTexture`. `rlLoadImageAnimation` in `reylib_io_image.h` loads all pictures of an animated GIF.
+
 Screenshots and frame rate
 --------------------------
 To save images as PNG, JPG, BMP or TGA, use the optional `reylib_io_image_save.h`, in the same way as `reylib_io_image.h`.

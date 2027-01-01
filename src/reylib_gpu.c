@@ -1,8 +1,11 @@
 #include "reylib_gpu.h"
+#include "reylib_image_drawing.h"
+#include "reylib_image_pixels.h"
 #include "reylib_math.h"
 
 #include "shaders/reylib_shaders_2d.h"
 
+#include <limits.h>
 #include <stddef.h>
 
 typedef struct RLGpuDrawCall
@@ -164,6 +167,24 @@ static RLGpuDrawState State = { 0 };
 static RLGpuDrawState WindowState = { 0 };      // Set aside while drawing to another target
 static RLGpuTarget CurrentTarget = { 0 };       // Without a texture it is the window
 static RLGpuTarget* CurrentTargetSource = NULL; // What CurrentTarget is a copy of, NULL for the window
+
+// An image takes the place of the target while it has Pixels
+static RLImage CurrentImage = { 0 };
+static RLGpuDrawState StateBeforeImage = { 0 };
+
+static RLImage ImageBeforeOwn = { 0 };          // See rlGpuBeginOwnImage
+static RLGpuDrawState StateBeforeOwn = { 0 };
+
+// The pixels of textures that were drawn to the image, so that they are only read once
+typedef struct RLGpuReadTexture
+{
+    SDL_GPUTexture* Texture;
+    RLImage Image;
+}RLGpuReadTexture;
+
+#define MAX_READ_TEXTURES 8
+static RLGpuReadTexture ReadTextures[MAX_READ_TEXTURES] = { 0 };
+static uint32_t NextReadTexture = 0;
 
 typedef enum RLGpuDepthMode
 {
@@ -625,6 +646,81 @@ static void ResetBatch(void)
     Batch.ShaderValuesSize = 0;
 }
 
+// NULL is all of them
+static void ForgetReadTexture(const SDL_GPUTexture* texture)
+{
+    for (int i = 0; i < MAX_READ_TEXTURES; i++)
+    {
+        if (texture && ReadTextures[i].Texture != texture)
+            continue;
+
+        rlDestroyImage(ReadTextures[i].Image);
+        ReadTextures[i] = (RLGpuReadTexture){ 0 };
+    }
+}
+
+// Returns NULL if there are none
+static const RLImage* GetTexturePixels(const RLTexture* texture)
+{
+    if (texture->Image)
+        return IsUsable(texture->Image) ? texture->Image : NULL;
+
+    SDL_GPUTexture* wanted = (SDL_GPUTexture*)texture->Texture;
+    if (!wanted)
+        return NULL;
+
+    for (int i = 0; i < MAX_READ_TEXTURES; i++)
+    {
+        if (ReadTextures[i].Texture == wanted)
+            return &ReadTextures[i].Image;
+    }
+
+    RLImage image = rlGpuReadTexture(texture);
+    if (!image.Pixels)
+        return NULL;
+
+    RLGpuReadTexture* result = &ReadTextures[NextReadTexture++ % MAX_READ_TEXTURES];
+    rlDestroyImage(result->Image);
+    *result = (RLGpuReadTexture){ wanted, image };
+    return &result->Image;
+}
+
+void rlGpuSetImage(const RLImage* image)
+{
+    if (image && IsUsable(image))
+    {
+        if (!CurrentImage.Pixels)
+            StateBeforeImage = State;
+
+        CurrentImage = *image;
+        State = (RLGpuDrawState){ 0 };
+    }
+    else if (!image && CurrentImage.Pixels)
+    {
+        CurrentImage = (RLImage){ 0 };
+        State = StateBeforeImage;
+        ForgetReadTexture(NULL);
+    }
+}
+
+void rlGpuBeginOwnImage(const RLImage* image)
+{
+    ImageBeforeOwn = CurrentImage;
+    StateBeforeOwn = State;
+    CurrentImage = *image;
+    State = (RLGpuDrawState){ 0 };
+}
+
+void rlGpuEndOwnImage(void)
+{
+    CurrentImage = ImageBeforeOwn;
+    State = StateBeforeOwn;
+
+    // rlGpuSetImage does it later for the other image
+    if (!CurrentImage.Pixels)
+        ForgetReadTexture(NULL);
+}
+
 // For when drawing is not possible. The passes stay, so that new targets are still cleared.
 static void DropDrawCalls(void)
 {
@@ -635,6 +731,8 @@ static void DropDrawCalls(void)
 
 void rlGpuShutdown(void)
 {
+    rlGpuSetImage(NULL);
+
     if (!rlGpuState.Device)
         return;
 
@@ -744,6 +842,15 @@ static RLGpuPass* GetCurrentPass(void)
 
 void rlGpuClear(RLColor color)
 {
+    if (CurrentImage.Pixels)
+    {
+        uint32_t pixelSize = rlGetPixelFormatSize(CurrentImage.Format);
+        size_t size = (size_t)CurrentImage.Width * CurrentImage.Height * pixelSize;
+        for (size_t i = 0; i < size; i += pixelSize)
+            WritePixel((uint8_t*)CurrentImage.Pixels + i, CurrentImage.Format, color);
+        return;
+    }
+
     if (!rlGpuState.Device)
         return;
 
@@ -774,7 +881,7 @@ void rlGpuClear(RLColor color)
 
 void rlGpuClearDepth(void)
 {
-    if (!rlGpuState.Device)
+    if (!rlGpuState.Device || CurrentImage.Pixels)
         return;
 
     // It can only be cleared at the beginning of a pass
@@ -867,7 +974,20 @@ void rlGpuDestroyTarget(RLGpuTarget* target)
         return;
 
     if (CurrentTarget.Texture && CurrentTarget.Texture == target->Texture)
+    {
+        // An image that is drawn to goes on, and then returns to the window
+        const RLImage image = CurrentImage;
+        const RLGpuDrawState state = State;
+        CurrentImage = (RLImage){ 0 };
         rlGpuSetTarget(NULL);
+
+        if (image.Pixels)
+        {
+            StateBeforeImage = State;
+            CurrentImage = image;
+            State = state;
+        }
+    }
 
     rlGpuReleaseTexture(target->Texture);
     rlGpuReleaseTexture(target->Multisample);
@@ -877,6 +997,8 @@ void rlGpuDestroyTarget(RLGpuTarget* target)
 
 void rlGpuSetTarget(RLGpuTarget* target)
 {
+    rlGpuSetImage(NULL);
+
     if (target)
     {
         if (!CurrentTarget.Texture)
@@ -941,7 +1063,7 @@ void rlGpuSetView(const RLGpuView* view)
 
     State.View = *view;
 
-    if (!CurrentTargetSource || CurrentTarget.Depth || !rlGpuState.Device)
+    if (!CurrentTargetSource || CurrentTarget.Depth || !rlGpuState.Device || CurrentImage.Pixels)
         return;
 
     RLGpuPass* pass = GetCurrentPass();
@@ -961,6 +1083,9 @@ const RLGpuView* rlGpuGetView(void)
 
 RLVector2F rlGpuGetTargetSize(void)
 {
+    if (CurrentImage.Pixels)
+        return (RLVector2F){ (float)CurrentImage.Width, (float)CurrentImage.Height };
+
     if (CurrentTarget.Texture)
         return (RLVector2F){ (float)CurrentTarget.Width, (float)CurrentTarget.Height };
 
@@ -1165,9 +1290,49 @@ static RLGpuDrawCall* GetDrawCall(const RLTexture* source, SDL_GPUCullMode cull,
     return &Batch.Calls[Batch.CallCount - 1];
 }
 
+// A whole pixel that is inside of the target. What is not a number is 0.
+static int GetScissorEdge(float position, int size)
+{
+    position = roundf(position);
+    if (!(position > 0))
+        return 0;
+    return position >= (float)size ? size : (int)position;
+}
+
+// Does what RecordTriangles does for an image, but right away
+static void DrawToImage(const RLTexture* texture, const RLGpuVertex* vertices, const uint32_t* indices, uint32_t indexCount)
+{
+    if (State.HasView)
+        return;
+
+    // An image can not be drawn to itself, the same as a render target
+    const RLImage* source = texture ? GetTexturePixels(texture) : NULL;
+    if (texture && (!source || source->Pixels == CurrentImage.Pixels))
+        return;
+
+    ImageTarget target = { CurrentImage, { 0, 0, (int)SDL_min(CurrentImage.Width, INT_MAX), (int)SDL_min(CurrentImage.Height, INT_MAX) }, State.Blend };
+    if (State.HasScissor)
+    {
+        int left = GetScissorEdge(State.Scissor.X, target.Area.w);
+        int top = GetScissorEdge(State.Scissor.Y, target.Area.h);
+        int right = GetScissorEdge(State.Scissor.X + State.Scissor.Width, target.Area.w);
+        int bottom = GetScissorEdge(State.Scissor.Y + State.Scissor.Height, target.Area.h);
+        target.Area = (SDL_Rect){ left, top, right - left, bottom - top };
+    }
+
+    DrawImageTriangles(&target, texture, source, State.HasTransform ? &State.Transform : NULL, vertices, indices, indexCount);
+}
+
 static void RecordTriangles(const RLTexture* texture, const RLGpuVertex* vertices, uint32_t vertexCount, const uint32_t* indices, uint32_t indexCount, uint32_t flags)
 {
-    if (!rlGpuState.Device || indexCount == 0)
+    if (CurrentImage.Pixels)
+    {
+        DrawToImage(texture, vertices, indices, indexCount);
+        return;
+    }
+
+    // Those that only have an image are not on the GPU
+    if (!rlGpuState.Device || indexCount == 0 || (texture && !texture->Texture))
         return;
 
     bool isSolid = (flags & RLGD_SOLID) != 0;
@@ -1226,7 +1391,7 @@ RLGpuBone* rlGpuAddBones(uint32_t count, uint32_t* first)
 
 void rlGpuDrawMesh(const RLGpuMesh* mesh, const RLMaterial* material, const RLMatrix* transforms, uint32_t count, const RLGpuBoneRange* bones)
 {
-    if (!rlGpuState.Device || !State.HasView)
+    if (!rlGpuState.Device || !State.HasView || CurrentImage.Pixels)
         return;
 
     if (!EnsureCapacity((void**)&Batch.Instances, &Batch.InstanceCapacity, Batch.InstanceCount + count, sizeof(RLGpuInstance)))
@@ -1464,10 +1629,10 @@ static bool GetScissorPixels(const RLGpuDrawCall* call, const RLGpuTarget* targe
     float scaleX = target->Width / width;
     float scaleY = target->Height / height;
 
-    int left = (int)rlClamp(roundf(call->Scissor.X * scaleX), 0, (float)target->Width);
-    int top = (int)rlClamp(roundf(call->Scissor.Y * scaleY), 0, (float)target->Height);
-    int right = (int)rlClamp(roundf((call->Scissor.X + call->Scissor.Width) * scaleX), 0, (float)target->Width);
-    int bottom = (int)rlClamp(roundf((call->Scissor.Y + call->Scissor.Height) * scaleY), 0, (float)target->Height);
+    int left = GetScissorEdge(call->Scissor.X * scaleX, (int)target->Width);
+    int top = GetScissorEdge(call->Scissor.Y * scaleY, (int)target->Height);
+    int right = GetScissorEdge((call->Scissor.X + call->Scissor.Width) * scaleX, (int)target->Width);
+    int bottom = GetScissorEdge((call->Scissor.Y + call->Scissor.Height) * scaleY, (int)target->Height);
 
     *result = (SDL_Rect){ left, top, right - left, bottom - top };
     return right > left && bottom > top;
@@ -1673,6 +1838,7 @@ static bool AcquireSwapchain(SDL_GPUCommandBuffer* commands, SDL_GPUTexture** te
 
 void rlGpuPresent(void)
 {
+    rlGpuSetImage(NULL);
     CurrentTarget = (RLGpuTarget){ 0 };
     CurrentTargetSource = NULL;
     State = (RLGpuDrawState){ 0 };
@@ -1863,6 +2029,8 @@ static SDL_GPUTexture* FlushFrame(uint32_t* pixelWidth, uint32_t* pixelHeight)
 
     const RLGpuTarget target = CurrentTarget;
     const RLGpuDrawState state = State;
+    const RLImage image = CurrentImage;
+    CurrentImage = (RLImage){ 0 };
     CurrentTarget = (RLGpuTarget){ 0 };
     State = (RLGpuDrawState){ 0 };
     State.Blend = RLBM_REPLACE;
@@ -1882,6 +2050,7 @@ static SDL_GPUTexture* FlushFrame(uint32_t* pixelWidth, uint32_t* pixelHeight)
     };
     rlGpuDrawTexturedQuad(&texture, corners, RLGD_NONE);
 
+    CurrentImage = image;
     CurrentTarget = target;
     State = state;
 
@@ -1918,6 +2087,7 @@ bool rlGpuUpdateTexture(const RLTexture* texture, const RLImage* image, uint32_t
     if (IsInBatch((SDL_GPUTexture*)texture->Texture) && !FlushFrame(&width, &height))
         return false;
 
+    ForgetReadTexture((SDL_GPUTexture*)texture->Texture);
     return UploadPixels((SDL_GPUTexture*)texture->Texture, image, x, y, texture->MipmapCount > 1);
 }
 
@@ -2024,6 +2194,8 @@ void rlGpuReleaseTexture(SDL_GPUTexture* texture)
 {
     if (!rlGpuState.Device || !texture)
         return;
+
+    ForgetReadTexture(texture);
 
     for (RLGpuShader* shader = FirstShader; shader; shader = shader->Next)
     {
@@ -2242,6 +2414,8 @@ void rlGpuDestroyShader(RLGpuShader* shader)
         State.Shader = NULL;
     if (WindowState.Shader == shader)
         WindowState.Shader = NULL;
+    if (StateBeforeImage.Shader == shader)
+        StateBeforeImage.Shader = NULL;
 
     // After rlShutdown there is nothing left to wait for
     if (!shader->Stages[RLSS_PIXEL])
