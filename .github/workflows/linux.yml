@@ -58,6 +58,21 @@ jobs:
         if: ${{ !cancelled() }}
         run: cd bin/x64/Debug && SDL_AUDIO_DRIVER=dummy xvfb-run -a -s "-screen 0 1280x1024x24" ./api_test
 
+      - name: Temporary builds
+        if: ${{ !cancelled() }}
+        run: |
+          export SDL_AUDIO_DRIVER=dummy
+          one() { # name, config, folder, premake options, make options
+            cp -r "$GITHUB_WORKSPACE" "/tmp/$1" && cd "/tmp/$1" && rm -rf build bin && ./premake5 gmake $4 > /dev/null
+            make -C build -j2 config=$2 $5 > build.log 2>&1 || tail -15 build.log
+            echo "BUILD $1 warnings=$(grep -c 'warning:' build.log)"; grep -m5 'warning:' build.log || true
+            cd bin/x64/$3 && ldd api_test | grep -i "reylib\|sdl" ; ./math_test | tail -1; xvfb-run -a -s "-screen 0 1280x1024x24" ./api_test > api.log 2>&1; echo "RESULT $1 exit $? ok=$(grep -c '^ok' api.log)"; grep FAIL api.log || tail -2 api.log
+          }
+          (one release release_x64 Release "" "") > /tmp/1.log 2>&1 &
+          (one shared debug_x64 Debug --shared "") > /tmp/2.log 2>&1 &
+          (one clang debug_x64 Debug "" "CC=clang CXX=clang++") > /tmp/3.log 2>&1 &
+          wait; cat /tmp/[123].log
+
       - name: Temporary picture
         if: ${{ !cancelled() }}
         run: |
