@@ -19,6 +19,7 @@
 #include "reylib_models.h"
 #include "reylib_animation.h"
 #include "reylib_render.h"
+#include "reylib_shaders.h"
 #include "reylib_shapes.h"
 #include "reylib_shapes_3d.h"
 #include "reylib_text.h"

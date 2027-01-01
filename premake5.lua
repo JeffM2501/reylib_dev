@@ -160,10 +160,10 @@ project "reylib"
     includedirs { "include", "src" }
     include_sdl()
 
-    -- Listed for editing only, tools/compile_shaders.py compiles them
+    -- Listed for editing only, tools/compile_shaders.py and tools/make_shader.py compile them
     if _ACTION and _ACTION:startswith("vs") then
-        files { "src/shaders/*.hlsl", "src/shaders/*.metal" }
-        filter "files:src/shaders/*.hlsl or src/shaders/*.metal"
+        files { "include/*.hlsl", "src/shaders/*.hlsl", "src/shaders/*.metal" }
+        filter "files:**.hlsl or **.metal"
             buildaction "None"
         filter {}
     end
@@ -192,6 +192,12 @@ project "basic_3d"
 project "model_viewer"
     language "C"
     files { "examples/model_viewer/*.c" }
+    reylib_program()
+    debugdir "%{cfg.targetdir}"
+
+project "shaders"
+    language "C"
+    files { "examples/shaders/*.c", "examples/shaders/*.h" }
     reylib_program()
     debugdir "%{cfg.targetdir}"
 

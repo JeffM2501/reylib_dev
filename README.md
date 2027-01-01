@@ -294,6 +294,47 @@ RLRenderTarget smooth = rlCreateRenderTargetMultisampled(320, 180, 8);    // 1, 
 
 `rlBeginScissor` limits drawing to a rectangle, for example for a scrolling list.
 
+Custom shaders
+--------------
+A shader decides the color of every pixel. You only write that part, in HLSL. The same shader then works for textures, shapes, text, meshes and models.
+```hlsl
+// gray.hlsl
+#include "reylib_shader.hlsl"
+
+RL_VALUES
+{
+    float Strength;
+};
+
+float4 PixelMain(RLPixel pixel)
+{
+    float4 color = rlGetLight(pixel, rlGetSurface(pixel));      // what it looks like without a shader
+    float gray = dot(color.rgb, float3(0.3f, 0.6f, 0.1f));
+    return float4(lerp(color.rgb, gray, Strength), color.a);
+}
+```
+Shaders are compiled before the program runs. Only the computer that compiles them needs Python and the [DirectXShaderCompiler](https://github.com/microsoft/DirectXShaderCompiler/releases). For macOS it also needs SPIRV-Cross, which is part of the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) and RenderDoc.
+```
+python tools/make_shader.py gray.hlsl gray.h
+```
+```c
+#include "gray.h"
+
+RLShader gray = rlLoadShaderFromData(&GrayShader);
+
+rlSetShaderFloat(gray, "Strength", 0.8f);                       // what was already drawn does not change
+rlBeginShader(gray);
+rlDrawTexture(texture, place, WHITE);
+rlEndShader();
+rlDestroyShader(gray);
+```
+- A `VertexMain` can move vertices, for waves and wind. `RL_TEXTURE` adds more textures, such as noise. All of it is explained in `reylib_shader.hlsl`.
+- With `gray.rlshader` as the output the tool makes a file. Load it with `rlLoadShader` from the optional `reylib_io_shader.h`.
+- For an effect on the whole picture, draw it to a render target first, and then the texture of that with the shader.
+- One compiled shader works with Direct3D 12, Vulkan and Metal. Metal has not been tested yet.
+
+`examples/shaders` has water, things that dissolve, and an old television.
+
 Sound and music
 ---------------
 Audio is off until `rlInitAudio` is called. Without it, or without an audio device, the same calls are just silent. To load WAV, MP3 and OGG files, use the optional `reylib_io_audio.h`, in the same way as `reylib_io_image.h`.

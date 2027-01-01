@@ -1,13 +1,13 @@
 # reylib review and raylib parity report
 
-First reviewed 2026-12-30 at commit `c831297`, against raylib **6.2** (`raylib.h`, 619 functions; `raymath.h`, 146 functions). Updated the same day after the move to SDL_GPU, the build and API fixes, the move of file loading out of the core, the maths header, mouse input, the 2D camera, 2D shapes, collision, fonts, text, antialiasing, render targets, blend modes, scissor and audio, and on 2026-12-31 after text input, the clipboard, gamepads, window control, colours, texture options, nine-patches, screenshots, the frame rate limit, the 3D camera, 3D shapes, ray collision, billboards, meshes, materials, light, models and animations.
+First reviewed 2026-12-30 at commit `c831297`, against raylib **6.2** (`raylib.h`, 619 functions; `raymath.h`, 146 functions). Updated the same day after the move to SDL_GPU, the build and API fixes, the move of file loading out of the core, the maths header, mouse input, the 2D camera, 2D shapes, collision, fonts, text, antialiasing, render targets, blend modes, scissor and audio, and on 2026-12-31 after text input, the clipboard, gamepads, window control, colours, texture options, nine-patches, screenshots, the frame rate limit, the 3D camera, 3D shapes, ray collision, billboards, meshes, materials, light, models, animations and custom shaders.
 
 ## Summary
 
 - **Build:** premake generates everything from a fresh copy, including the SDL download.
 - **API:** the bugs found in the review are fixed, and the headers work from C and C++.
-- **Parity:** 365 of 619 raylib functions have a working equivalent, and 254 are missing.
-- **Renderer:** entirely SDL_GPU, ready for shaders and 3D.
+- **Parity:** 376 of 619 raylib functions have a working equivalent, and 243 are missing.
+- **Renderer:** entirely SDL_GPU, for 2D and 3D, with custom shaders.
 - **Prefix:** `rl` stays. reylib replaces raylib and will never be linked with it.
 
 ## 1. Build system
@@ -53,7 +53,7 @@ Still open: continuous integration for these targets.
 
 | Rule | Status |
 |---|---|
-| File IO in single-header libraries | **Met.** The core has no file code. Images load through `reylib_io_image.h`, fonts through `reylib_io_font.h`, audio through `reylib_io_audio.h`. |
+| File IO in single-header libraries | **Met.** The core has no file code. Images load through `reylib_io_image.h`, fonts through `reylib_io_font.h`, audio through `reylib_io_audio.h`, models through `reylib_io_model.h`, shaders through `reylib_io_shader.h`. |
 | Loaders fill in core structures | **Met for images, fonts and audio.** `RLImage`, `RLFont` and `RLWave` are plain data, so loaders do not need SDL. `RLTexture` has the mip count. |
 | Gamepads off by default | **Met.** Only video is initialised, and `rlInitGamepads` turns gamepads on. The test checks this. |
 | Pass by const reference | **Met for large structures.** Fonts and matrices use the pattern below, small structures are by value. |
@@ -67,8 +67,8 @@ Still open: continuous integration for these targets.
 | Area | Total | Done | Missing | Notes |
 |---|---:|---:|---:|---|
 | Window and cursor | 55 | 52 | 3 | Left: clipboard images, monitor size in millimetres (SDL has none) |
-| Drawing modes and VR | 19 | 13 | 6 | Left: custom shaders, custom blending and VR |
-| Shaders and screen-space | 18 | 8 | 10 | Needs a custom pipeline API |
+| Drawing modes and VR | 19 | 15 | 4 | Left: custom blending and VR |
+| Shaders and screen-space | 18 | 17 | 1 | Left: the places of vertex attributes, which are fixed |
 | Timing, random, misc | 20 | 10 | 10 | Left: random numbers, logging, custom frame control |
 | Files, compression, automation | 60 | 0 | 60 | IO header; many could be skipped |
 | Input and gestures | 47 | 31 | 16 | Left: touch, gestures, mouse offset and scale, exit key |
@@ -80,13 +80,13 @@ Still open: continuous integration for these targets.
 | Text and fonts | 59 | 20 | 39 | 26 of the missing are string helpers |
 | 3D shapes, models, meshes | 73 | 62 | 11 | Left: materials with several textures, a few ready-made meshes, wireframes |
 | Audio | 66 | 50 | 16 | Left: saving and editing waves, effects, pushed streams |
-| **Total** | **619** | **365** | **254** | |
+| **Total** | **619** | **376** | **243** | |
 
 `raymath` is separate from these counts. `reylib_math.h` covers 132 of its 146 functions. The other 14 are left out on purpose: the zero, one and identity functions are constants, `RLMatrix` is already a float array and `&v.X` works for a vector, and four quaternion functions that do not produce rotations have no equivalent (`QuaternionAddValue`, `QuaternionSubtractValue`, `QuaternionDivide`, `QuaternionTransform`).
 
 It differs from `raymath` in three ways. `rlMatrixMultiply(a, b)` applies `b` first, projections map depth to 0 to 1 as SDL_GPU needs, and `rlMatrixRotateXYZ` rotates around X first (`raymath` calls that `MatrixRotateZYX`).
 
-**Missing types:** Shader. Also missing: the enum for log levels.
+**Missing types:** none besides the ones for VR and automation. Also missing: the enum for log levels.
 
 ### The renderer
 
@@ -95,13 +95,20 @@ It differs from `raymath` in three ways. `rlMatrixMultiply(a, b)` applies `b` fi
 - **Backends:** D3D12 and Vulkan passed the same 174 pixel checks, 29 of which compare a shape with its formula. Metal has a shader but has never been run.
 - **Antialiasing:** edges are smoothed with 4x multisampling where the GPU supports it, unless the app starts with `RLWF_NO_ANTIALIASING`. It does not smooth the inside of textures.
 - **Render targets:** the frame is a list of passes in the order they were recorded, so targets can be switched and reused at any point. Nothing has to be flipped. Unlike in raylib they can be multisampled, with a sample count for each target (`rlCreateRenderTargetMultisampled`).
-- **Alpha** is premultiplied inside the renderer: textures when they are created, vertex colours in the shader. Custom shaders and new texture code must do the same.
+- **Alpha** is premultiplied inside the renderer: textures when they are created, vertex colours in the shader. New texture code must do the same. Custom shaders do not have to, `reylib_shader.hlsl` does it for them.
 - **Vsync** is on unless the app starts with `RLWF_NO_VSYNC`. `rlSetWindowFlags` can change it later.
 - **Shaders** are precompiled into `src/shaders/reylib_shaders_2d.h`. After editing one, run `tools/compile_shaders.py`.
-- **Custom shaders** cannot match raylib's `LoadShader`, because SDL_GPU takes SPIR-V, DXIL or MSL rather than GLSL. Plan on precompiled shaders, with SDL_shadercross as an optional extra.
-
 - **Reading back:** a screenshot draws what was recorded so far to a texture, and the frame goes on from that texture. `rlUpdateTexture` does the same if the texture was already drawn in this frame, so every draw shows the pixels it had at that moment.
 - **Hidden windows:** Windows slows an app down to 64 frames per second when its window is hidden and its opacity was changed. That is not the frame rate limit of reylib.
+
+### Custom shaders
+
+- **Compiled before the program runs:** SDL_GPU takes compiled shaders, so raylib's GLSL files can not be used. They are written in HLSL, and `tools/make_shader.py` turns one into a C header or a `.rlshader` file. Programs do not need the tool or the compiler.
+- **One function:** `PixelMain` says what the color of a pixel is, and `VertexMain` can move vertices. `reylib_shader.hlsl` takes care of shapes, text, meshes, bones and light, so the same shader works for all of them. In raylib a shader has to do that itself.
+- **Values are set by name**, without looking up their place first. The tool puts the names in the compiled shader. Every draw keeps the values it was recorded with.
+- **Checked** by drawing one of everything with a shader that changes nothing. On D3D12 and Vulkan the picture is the same, except for differences of 1 of 255. About 99,000 damaged files were loaded under AddressSanitizer without an error.
+- **Metal:** SPIRV-Cross translates the shaders, and the tool numbers the buffers the way SDL wants them. The numbers and names were checked, but no Mac has compiled or run the result yet.
+- **Limits:** 4096 bytes of values and 7 textures for each shader, and textures only in `PixelMain`. Materials have no shader of their own, use `rlBeginShader` around the mesh.
 
 ### 3D
 
@@ -155,7 +162,7 @@ It differs from `raymath` in three ways. `rlMatrixMultiply(a, b)` applies `b` fi
 3. **Maths and input:** ~~`raymath` equivalent, C++ operators, 2D camera, mouse~~ (done), ~~text input, opt-in gamepads, window control~~ (done).
 4. **2D content:** ~~shapes, collision, fonts and text, colour, texture options~~ (done). Most 2D raylib games can be ported from here.
 5. **Audio:** ~~sounds, music, WAV, MP3 and OGG loading~~ (done), then saving WAV files and effects.
-6. **3D:** ~~camera, depth, shapes, ray collision, billboards, meshes and simple materials, light, models, animation~~ (done).
+6. **3D:** ~~camera, depth, shapes, ray collision, billboards, meshes and simple materials, light, models, animation, custom shaders~~ (done).
 7. **Remainder:** CPU image editing, splines, gestures.
 
 ### File IO headers
@@ -169,6 +176,7 @@ Paths are UTF-8 on every system. New loaders should open files with `rlIoOpenFil
 | `reylib_io_model.h` | `RLModelData`, `RLModel` | cgltf (done), and its own OBJ reader (done) |
 | `reylib_io_font.h` | `RLFont` | stb_truetype (done), BMFont parser |
 | `reylib_io_audio.h` | `RLWave`, `RLSound`, `RLMusic` | dr_wav, dr_mp3, stb_vorbis (done) |
+| `reylib_io_shader.h` | `RLShaderData`, `RLShader` | its own format (done) |
 
 `reylib_io_image.h` is the pattern for the others: declarations always, code only where `REYLIB_IO_xxx_IMPLEMENTATION` is defined, and private copies of the libraries it uses. Loaders allocate through `rlMemAlloc`, so the core can free what they produce. Offer from-memory versions too.
 
@@ -239,7 +247,7 @@ Paths are UTF-8 on every system. New loaders should open files with `rlIoOpenFil
 - [x] `DisableCursor` -> `rlLockCursor`
 - [x] `IsCursorOnScreen` -> `rlIsCursorInWindow`
 
-### Drawing-related (13 done, 4 missing)
+### Drawing-related (15 done, 2 missing)
 
 - [x] `ClearBackground` -> `rlClearBackground`
 - [x] `BeginDrawing` -> `rlBeginFrame`
@@ -250,19 +258,30 @@ Paths are UTF-8 on every system. New loaders should open files with `rlIoOpenFil
 - [x] `EndMode3D` -> `rlEndCamera3D`
 - [x] `BeginTextureMode` -> `rlBeginRenderTarget`
 - [x] `EndTextureMode` -> `rlEndRenderTarget`
+- [x] `BeginShaderMode` -> `rlBeginShader`
+- [x] `EndShaderMode` -> `rlEndShader`
 - [x] `BeginBlendMode` -> `rlBeginBlendMode`
 - [x] `EndBlendMode` -> `rlEndBlendMode`
 - [x] `BeginScissorMode` -> `rlBeginScissor`
 - [x] `EndScissorMode` -> `rlEndScissor`
-- [ ] Missing: `BeginShaderMode`, `EndShaderMode`, `BeginVrStereoMode`, `EndVrStereoMode`
+- [ ] Missing: `BeginVrStereoMode`, `EndVrStereoMode`
 
 ### VR stereo config (0 done, 2 missing)
 
 - [ ] Missing: `LoadVrStereoConfig`, `UnloadVrStereoConfig`
 
-### Shader management (0 done, 10 missing)
+### Shader management (9 done, 1 missing)
 
-- [ ] Missing: `LoadShader`, `LoadShaderFromMemory`, `IsShaderValid`, `GetShaderLocation`, `GetShaderLocationAttrib`, `SetShaderValue`, `SetShaderValueV`, `SetShaderValueMatrix`, `SetShaderValueTexture`, `UnloadShader`
+- [x] `LoadShader` -> `rlLoadShader (reylib_io_shader.h)`
+- [x] `LoadShaderFromMemory` -> `rlLoadShaderFromData`
+- [x] `IsShaderValid` -> `RLShader.Shader`
+- [x] `GetShaderLocation` -> `not needed, values are set by their name`
+- [x] `SetShaderValue` -> `rlSetShaderFloat, rlSetShaderVector3F and others`
+- [x] `SetShaderValueV` -> `rlSetShaderValues`
+- [x] `SetShaderValueMatrix` -> `rlSetShaderMatrix`
+- [x] `SetShaderValueTexture` -> `rlSetShaderTexture`
+- [x] `UnloadShader` -> `rlDestroyShader`
+- [ ] Missing: `GetShaderLocationAttrib`
 
 ### Screen-space-related (8 done, 0 missing)
 

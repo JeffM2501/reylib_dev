@@ -19,6 +19,13 @@
 #define REYLIB_IO_AUDIO_IMPLEMENTATION
 #include "reylib_io_audio.h"
 
+#define REYLIB_IO_SHADER_IMPLEMENTATION
+#include "reylib_io_shader.h"
+
+// Made from the .hlsl files next to them with tools/make_shader.py
+#include "shaders/plain.h"
+#include "shaders/values.h"
+
 #include "SDL3/SDL.h"
 
 #include <cstdio>
@@ -59,6 +66,7 @@ static_assert(std::is_aggregate_v<RLMaterial> && std::is_trivial_v<RLMaterial>, 
 static_assert(std::is_aggregate_v<RLLight> && std::is_trivial_v<RLLight>, "RLLight must stay a plain C structure");
 static_assert(std::is_aggregate_v<RLModelData> && std::is_trivial_v<RLModelData>, "RLModelData must stay a plain C structure");
 static_assert(std::is_aggregate_v<RLPose> && std::is_trivial_v<RLPose> && std::is_trivial_v<RLAnimation> && std::is_trivial_v<RLBone> && std::is_trivial_v<RLTransform3D>, "Animations must stay plain C structures");
+static_assert(std::is_aggregate_v<RLShaderData> && std::is_trivial_v<RLShaderData> && std::is_trivial_v<RLShader>, "Shaders must stay plain C structures");
 static_assert(sizeof(RLVertexBones) == 24, "The GPU reads RLVertexBones");
 static_assert(std::is_aggregate_v<RLModel> && std::is_trivial_v<RLModel>, "RLModel must stay a plain C structure");
 
@@ -2850,6 +2858,347 @@ static void TestAnimationLoading()
     rlDestroyModelData(model);
 }
 
+// Draws one of everything, to compare it with and without a shader
+static void DrawEverything(const RLModel& arm, const RLPose& pose, const RLMesh& ball, const RLTexture& texture, const RLTexture& hole)
+{
+    rlClearBackground(RLColor{ 40, 60, 90, 255 });
+
+    RLCamera3D camera = {};
+    camera.Position = { 2, 4, 8 };
+    camera.Target = { 1, 1, 0 };
+    rlBeginCamera3D(camera);
+    rlDrawCube(RLPoint3F{ -3, 1, 0 }, RLVector3F{ 1, 2, 1 }, ORANGE);
+    rlDrawSphere(RLPoint3F{ -3, 1, 2 }, 0.5f, RLColor{ 200, 30, 60, 255 });
+    rlDrawModelPose(arm, pose, rlMatrixTranslate(-1, 0, 0), WHITE);
+
+    RLMaterial material = RLMaterialDefault;
+    material.Texture = texture;
+    rlDrawMesh(ball, material, rlMatrixTranslate(1, 1, 0));
+
+    RLLight lights[3] = { rlMakeSun(RLVector3F{ -1, -2, -1 }, WHITE), rlMakeLamp(RLPoint3F{ 2, 3, 3 }, 6, ORANGE), rlMakeSpot(RLPoint3F{ 4, 4, 1 }, RLVector3F{ -0.2f, -1, 0 }, 8, 40, SKYBLUE) };
+    rlBeginLights(lights, 3, RLColor{ 40, 40, 50, 255 });
+    material.Shininess = 0.7f;
+    material.Emission = { 20, 0, 30, 0 };
+    rlDrawMesh(ball, material, rlMatrixTranslate(3.5f, 1, 0) * rlMatrixScale(-1, 1.5f, 1));
+    material.Texture = hole;
+    material.IsTwoSided = true;
+    rlDrawMesh(ball, material, rlMatrixTranslate(1, 1, 3));
+    rlDrawCube(RLPoint3F{ 5, 1, 0 }, RLVector3F{ 1, 2, 1 }, GREEN);
+    rlDrawModelPose(arm, pose, rlMatrixTranslate(0, 0, 2), RLColor{ 255, 200, 100, 255 });
+    material.Texture = RLTexture{};
+    material.Color = { 80, 160, 240, 120 };
+    rlDrawMesh(ball, material, rlMatrixTranslate(-1, 1, 3));
+    rlEndLights();
+    rlEndCamera3D();
+
+    rlDrawTexture(texture, RLRectangle2F{ 10, 10, 50, 50 }, WHITE);
+    rlDrawTexture(hole, RLRectangle2F{ 30.5f, 30.5f, 50, 50 }, RLColor{ 255, 120, 255, 100 });
+    rlDrawCircle(RLPoint2F{ 120, 30 }, 20, RLColor{ 255, 220, 30, 130 });
+    rlDrawText(NULL, "Text", RLPoint2F{ 150, 10 }, 30, RED);
+
+    const RLBlendMode modes[] = { RLBM_ADD, RLBM_MULTIPLY, RLBM_SUBTRACT, RLBM_REPLACE };
+    for (int i = 0; i < 4; i++)
+    {
+        rlBeginBlendMode(modes[i]);
+        rlDrawRectangle(RLRectangle2F{ 10.0f + i * 40, 150, 50, 40 }, RLColor{ 100, 180, 60, 150 });
+    }
+    rlEndBlendMode();
+}
+
+// The largest difference between two images
+static int GetDifference(const RLImage& a, const RLImage& b)
+{
+    size_t size = (size_t)a.Width * a.Height * rlGetPixelFormatSize(a.Format);
+    if (!a.Pixels || !b.Pixels || a.Width != b.Width || a.Height != b.Height || a.Format != b.Format)
+        return 256;
+
+    int largest = 0;
+    for (size_t i = 0; i < size; i++)
+    {
+        int difference = ((const unsigned char*)a.Pixels)[i] - ((const unsigned char*)b.Pixels)[i];
+        largest = difference > largest ? difference : -difference > largest ? -difference : largest;
+    }
+    return largest;
+}
+
+static void TestShaders()
+{
+    rlSetWindowSize(RLVector2F{ 320, 200 });
+    RLShader plain = rlLoadShaderFromData(PlainShader);
+    RLShader values = rlLoadShaderFromData(&ValuesShader);
+    Check(plain.Shader && values.Shader, "rlLoadShaderFromData");
+
+    RLImage image = CreateFourColors();
+    RLTexture texture = rlLoadTextureFromImage(image);
+    texture.Filter = RLTF_NEAREST;
+    rlSetImagePixel(image, 1, 0, BLANK);
+    rlSetImagePixel(image, 0, 1, RLColor{ 90, 200, 255, 100 });
+    RLTexture hole = rlLoadTextureFromImage(image);
+    hole.Filter = RLTF_NEAREST;
+    rlDestroyImage(image);
+
+    RLModelData armData = MakeArm();
+    RLModel arm = rlLoadModelFromData(armData);
+    RLPose pose = rlNewPose(arm);
+    rlAnimatePose(&pose, rlFindAnimation(arm, "Bend"), 0.7f, false);
+    RLMesh ball = MakeMesh(rlNewMeshDataSphere(1, 16, 32));
+
+    // A shader that changes nothing
+    RLImage pictures[2] = {}, targets[2] = {};
+    RLRenderTarget target = rlCreateRenderTarget(320, 200);
+    for (int i = 0; i < 2; i++)
+    {
+        if (i == 1)
+            rlBeginShader(plain);
+        DrawEverything(arm, pose, ball, texture, hole);
+        pictures[i] = rlTakeScreenshot();
+
+        rlBeginRenderTarget(target);
+        if (i == 1)
+            rlBeginShader(plain);
+        DrawEverything(arm, pose, ball, texture, hole);
+        rlEndRenderTarget();
+        targets[i] = rlLoadImageFromTexture(target.Texture);
+        rlEndFrame();
+    }
+    int difference = GetDifference(pictures[0], pictures[1]), targetDifference = GetDifference(targets[0], targets[1]);
+    printf("     largest difference with a shader: %d, in a render target: %d\n", difference, targetDifference);
+    Check(difference <= 1, "a shader that changes nothing looks the same");
+    Check(targetDifference <= 2, "the same in a render target");
+    for (int i = 0; i < 2; i++)
+    {
+        rlDestroyImage(pictures[i]);
+        rlDestroyImage(targets[i]);
+    }
+
+    // Every kind of value. They all go into one frame, so each rectangle has to keep what was set when it was drawn.
+    const RLMatrix turn = { { 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0.2f, 1 } };      // Red to green, green to blue, blue to red, and some more blue
+    const float triples[6] = { 1, 1, 1, 0.2f, 0.4f, 0.6f };
+    const float list[3] = { 0.8f, 0.6f, 0.4f };
+    const int32_t whole[2] = { 51, 102 };
+    const RLVector3F zero = { 0, 0, 0 };
+    bool isSet = rlSetShaderMatrix(values, "Turn", turn) && rlSetShaderColor(values, "Tint", RLColor{ 51, 102, 153, 255 }) && rlSetShaderFloat(values, "Single", 0.2f)
+        && rlSetShaderVector2F(values, "Pair", RLVector2F{ 0.4f, 0.6f }) && rlSetShaderInt(values, "Flag", 1) && rlSetShaderValues(values, "Whole", whole, 1)
+        && rlSetShaderValues(values, "Triples", triples, 2) && rlSetShaderValues(values, "List", list, 3) && rlSetShaderVector3F(values, "Offset", zero)
+        && rlSetShaderTexture(values, "Third", hole) && rlSetShaderFloat(values, "NotUsed", 1);
+    Check(isSet, "rlSetShader functions");
+    Check(!rlSetShaderFloat(values, "None", 1) && !rlSetShaderFloat(values, "Mode", 1) && !rlSetShaderInt(values, "Single", 1) && !rlSetShaderFloat(values, "Pair", 1)
+        && !rlSetShaderFloat(values, "List", 1) && !rlSetShaderValues(values, "List", list, 4) && !rlSetShaderValues(values, "List", NULL, 1) && !rlSetShaderTexture(values, "Fourth", hole)
+        && !rlSetShaderFloat(values, NULL, 1) && !rlSetShaderFloat(RLShader{}, "Single", 1) && !rlSetShaderTexture(RLShader{}, "Third", hole), "values that the shader does not have");
+
+    rlClearBackground(BLACK);
+    rlBeginShader(values);
+    for (int mode = 0; mode < 9; mode++)
+    {
+        rlSetShaderInt(values, "Mode", mode);
+        rlDrawTexture(texture, RLRectangle2F{ mode * 30.0f, 0, 20, 20 }, WHITE);
+    }
+    rlSetShaderInt(values, "Mode", 1);
+    rlSetShaderFloat(values, "Single", 1);
+    rlDrawRectangle(RLRectangle2F{ 0, 40, 20, 20 }, WHITE);
+    rlSetShaderVector3F(values, "Offset", RLVector3F{ 100, 20, 0 });
+    rlDrawRectangle(RLRectangle2F{ 0, 40, 20, 20 }, WHITE);
+    rlSetShaderVector3F(values, "Offset", zero);
+    rlEndShader();
+    rlDrawRectangle(RLRectangle2F{ 0, 80, 20, 20 }, GREEN);
+    RLImage screen = rlTakeScreenshot();
+    Check(IsNear(At(screen, 10, 10), RLColor{ 153, 51, 153, 255 }, 1), "a matrix and a color in a shader");
+    Check(IsNear(At(screen, 40, 10), RLColor{ 51, 102, 153, 255 }, 1) && IsNear(At(screen, 10, 50), RLColor{ 255, 102, 153, 255 }, 1), "numbers in a shader, that change in one frame");
+    Check(IsNear(At(screen, 70, 10), RLColor{ 51, 102, 255, 255 }, 1), "whole numbers in a shader");
+    Check(IsNear(At(screen, 100, 10), RLColor{ 51, 102, 153, 255 }, 1) && IsNear(At(screen, 130, 10), RLColor{ 204, 153, 102, 255 }, 1), "arrays in a shader");
+    Check(At(screen, 155, 5) == WHITE, "a texture of a shader is white until it is set");
+    Check(At(screen, 185, 5) == RED && At(screen, 195, 5) == BLACK && At(screen, 195, 15) == WHITE, "rlSetShaderTexture");
+    Check(IsNear(At(screen, 217, 12), RLColor{ 218, 13, 255, 255 }, 1) && IsNear(At(screen, 247, 12), RLColor{ 248, 13, 0, 255 }, 1), "the place of a pixel in a shader");
+    Check(IsNear(At(screen, 110, 70), RLColor{ 255, 102, 153, 255 }, 1) && At(screen, 99, 70) == BLACK, "VertexMain");
+    Check(At(screen, 10, 90) == GREEN, "rlEndShader");
+    rlDestroyImage(screen);
+    rlEndFrame();
+
+    // Places and normals of meshes, also of one that bends
+    RLCamera3D flat = {};
+    flat.Projection = RLCP_ORTHOGRAPHIC;
+    flat.FieldOfView = 10;
+    flat.Position = { 0, 0, 10 };
+    RLMesh cube = MakeMesh(rlNewMeshDataCube(RLVector3F{ 1, 1, 1 }));
+    rlAnimatePose(&pose, rlFindAnimation(arm, "Bend"), 1, false);
+    rlClearBackground(BLACK);
+    rlBeginCamera3D(flat);
+    rlBeginShader(values);
+    rlSetShaderInt(values, "Mode", 9);
+    rlDrawMesh(cube, RLMaterialDefault, rlMatrixTranslate(-3, 0, 0) * rlMatrixScale(2, 2, 2));
+    rlDrawModelPose(arm, pose, rlMatrixTranslate(0, 0, 0), WHITE);
+    rlSetShaderInt(values, "Mode", 10);
+    rlDrawMesh(cube, RLMaterialDefault, rlMatrixTranslate(3, 0, 0) * rlMatrixScale(-2, 2, 2));
+    rlSetShaderVector3F(values, "Offset", RLVector3F{ 0, 3, 0 });
+    rlDrawMesh(cube, RLMaterialDefault, rlMatrixTranslate(3, 0, 0));
+    rlEndShader();
+    screen = rlTakeScreenshot();
+    Check(IsNear(At(screen, 85, 115), RLColor{ 35, 29, 255, 255 }, 1) && IsNear(At(screen, 114, 85), RLColor{ 220, 220, 255, 255 }, 1), "the place in a mesh");
+    Check(IsNear(At(screen, 168, 80), RLColor{ 134, 255, 128, 255 }, 1) && IsNear(At(screen, 160, 95), RLColor{ 134, 185, 128, 255 }, 1), "the place in a mesh that bends");
+    Check(IsNear(At(screen, 220, 100), RLColor{ 128, 128, 255, 255 }, 1) && IsNear(At(screen, 220, 40), RLColor{ 128, 128, 255, 255 }, 1), "rlGetNormal and VertexMain with a mesh");
+    rlDestroyImage(screen);
+    rlEndFrame();
+    rlSetShaderVector3F(values, "Offset", zero);
+
+    // Things that are still needed when they are destroyed, and that must not be used afterwards
+    rlClearBackground(BLACK);
+    RLShader shortLived = rlLoadShaderFromData(ValuesShader);
+    rlSetShaderTexture(shortLived, "Third", texture);
+    rlSetShaderInt(shortLived, "Mode", 6);
+    rlBeginShader(shortLived);
+    rlDrawRectangle(RLRectangle2F{ 0, 0, 20, 20 }, WHITE);
+    rlSetShaderTexture(values, "Second", texture);
+    rlDestroyTexture(texture);
+    rlDrawRectangle(RLRectangle2F{ 30, 0, 20, 20 }, WHITE);
+    rlDestroyShader(shortLived);
+    rlDrawRectangle(RLRectangle2F{ 60, 0, 20, 20 }, BLUE);
+
+    // Updating the texture of a shader does not change what was drawn with it
+    rlSetShaderInt(values, "Mode", 6);
+    rlBeginShader(values);
+    rlDrawTexture(hole, RLRectangle2F{ 90, 0, 20, 20 }, WHITE);
+    RLImage green = rlNewImage(2, 2, true, GREEN);
+    bool isUpdated = rlUpdateTexture(hole, green);
+    rlDestroyImage(green);
+    rlDrawTexture(hole, RLRectangle2F{ 120, 0, 20, 20 }, WHITE);
+
+    // A render target that the shader reads from
+    rlSetShaderInt(values, "Mode", 5);
+    rlDrawRectangle(RLRectangle2F{ 150, 0, 20, 20 }, BLUE);
+    rlSetShaderTexture(values, "Second", target.Texture);
+    rlBeginRenderTarget(target);
+    rlClearBackground(ORANGE);
+    rlBeginShader(values);
+    rlDrawRectangle(RLRectangle2F{ 0, 0, 320, 200 }, WHITE);        // Would have to read from itself
+    rlEndRenderTarget();
+    rlDrawRectangle(RLRectangle2F{ 180, 0, 20, 20 }, WHITE);        // The shader of the window comes back
+    rlEndShader();
+    screen = rlTakeScreenshot();
+    Check(At(screen, 5, 5) == RED && At(screen, 35, 5) == WHITE && At(screen, 70, 10) == BLUE, "rlDestroyTexture and rlDestroyShader while they are used");
+    Check(isUpdated && At(screen, 95, 5) == RED && At(screen, 125, 5) == GREEN, "rlUpdateTexture with the texture of a shader");
+    Check(At(screen, 155, 5) == WHITE && At(screen, 185, 5) == ORANGE, "a render target as the texture of a shader");
+    rlDestroyImage(screen);
+    rlBeginShader(plain);
+    rlEndFrame();
+
+    // The frame ended the shader
+    rlClearBackground(BLACK);
+    rlBeginShader(RLShader{});
+    rlDrawRectangle(RLRectangle2F{ 0, 0, 20, 20 }, YELLOW);
+    rlEndFrame();
+
+    // Data that can not be right
+    RLShaderData data = ValuesShader;
+    data.Version = RL_SHADER_VERSION + 1;
+    bool isRefused = !rlLoadShaderFromData(data).Shader && !rlLoadShaderFromData(RLShaderData{}).Shader;
+    data = ValuesShader;
+    data.ValuesSize -= 16;
+    isRefused = isRefused && !rlLoadShaderFromData(data).Shader;
+    data = PlainShader;
+    for (RLShaderCode(&codes)[RLSS_MAX] : data.Codes)
+        codes[RLSS_PIXEL] = RLShaderCode{};
+    isRefused = isRefused && !rlLoadShaderFromData(data).Shader;
+    data = PlainShader;
+    data.Codes[RLSF_MSL][0].Size -= 4;
+    Check(isRefused && !rlLoadShaderFromData(data).Shader, "rlLoadShaderFromData refuses damaged data");
+
+    rlDestroyMesh(cube);
+    rlDestroyMesh(ball);
+    rlDestroyPose(pose);
+    rlDestroyModel(arm);
+    rlDestroyModelData(armData);
+    rlDestroyRenderTarget(target);
+    rlDestroyTexture(hole);
+    rlDestroyShader(plain);
+    rlDestroyShader(values);
+}
+
+static void AddNumber(std::string& file, uint32_t number)
+{
+    for (int i = 0; i < 4; i++)
+        file += (char)(number >> (i * 8));
+}
+
+static uint32_t GetShaderChecksum(const std::string& file)
+{
+    uint32_t checksum = 0x811c9dc5u;
+    for (size_t i = 12; i < file.size(); i++)
+        checksum = (checksum ^ (unsigned char)file[i]) * 0x01000193u;
+    return checksum;
+}
+
+// The same as what tools/make_shader.py writes
+static std::string MakeShaderFile(const RLShaderData& data)
+{
+    std::string file = "RLSH";
+    for (uint32_t number : { data.Version, 0u, data.ValuesSize, data.ValueCount, data.TextureCount, (uint32_t)RLSF_MAX * RLSS_MAX })
+        AddNumber(file, number);
+
+    for (uint32_t i = 0; i < data.ValueCount; i++)
+    {
+        const RLShaderValue& value = data.Values[i];
+        file.append(value.Name, sizeof(value.Name));
+        for (uint32_t number : { (uint32_t)value.Type, value.Components, value.Count, value.Offset })
+            AddNumber(file, number);
+    }
+    for (uint32_t i = 0; i < data.TextureCount; i++)
+    {
+        file.append(data.Textures[i].Name, sizeof(data.Textures[i].Name));
+        AddNumber(file, data.Textures[i].Number);
+    }
+    for (uint32_t i = 0; i < RLSF_MAX * RLSS_MAX; i++)
+    {
+        const RLShaderCode& code = data.Codes[i / RLSS_MAX][i % RLSS_MAX];
+        for (uint32_t number : { i / RLSS_MAX, i % RLSS_MAX, code.Size })
+            AddNumber(file, number);
+        file.append((const char*)code.Code, code.Size);
+    }
+
+    std::string checksum;
+    AddNumber(checksum, GetShaderChecksum(file));
+    return file.replace(8, 4, checksum);
+}
+
+static void TestShaderLoading()
+{
+    const std::string file = MakeShaderFile(ValuesShader);
+    RLShaderData data = rlLoadShaderDataFromMemory(file.data(), file.size());
+    bool isSame = data.Version == RL_SHADER_VERSION && data.ValueCount == ValuesShader.ValueCount && data.ValuesSize == ValuesShader.ValuesSize && data.TextureCount == 2 && data.Textures[1].Number == 3;
+    for (uint32_t i = 0; isSame && i < data.ValueCount; i++)
+        isSame = SDL_memcmp(&data.Values[i], &ValuesShader.Values[i], sizeof(RLShaderValue)) == 0;
+    for (uint32_t i = 0; isSame && i < RLSF_MAX * RLSS_MAX; i++)
+    {
+        const RLShaderCode& code = data.Codes[i / RLSS_MAX][i % RLSS_MAX];
+        const RLShaderCode& original = ValuesShader.Codes[i / RLSS_MAX][i % RLSS_MAX];
+        isSame = code.Size == original.Size && SDL_memcmp(code.Code, original.Code, code.Size) == 0;
+    }
+    Check(isSame, "rlLoadShaderDataFromMemory");
+    rlDestroyShaderData(data);
+
+    const std::string name = TestPath(".rlshader");
+    SDL_SaveFile(name.c_str(), file.data(), file.size());
+    RLShader shader = rlLoadShader(name.c_str());
+    SDL_RemovePath(name.c_str());
+    Check(shader.Shader && rlSetShaderFloat(shader, "Single", 1), "rlLoadShader");
+    rlDestroyShader(shader);
+    Check(!rlLoadShader("this file does not exist.rlshader").Shader && !rlLoadShader(NULL).Shader, "rlLoadShader without the file");
+
+    std::string damaged = file;
+    damaged[file.size() / 2] ^= 1;
+    bool isRefused = !rlLoadShaderDataFromMemory(damaged.data(), damaged.size()).Version;
+    for (size_t size : { (size_t)0, (size_t)3, (size_t)27, (size_t)28, (size_t)200, file.size() - 4 })
+    {
+        // Also with the right checksum
+        std::string part = file.substr(0, size), checksum;
+        isRefused = isRefused && !rlLoadShaderDataFromMemory(part.data(), part.size()).Version;
+        AddNumber(checksum, GetShaderChecksum(part));
+        if (size >= 12)
+            part.replace(8, 4, checksum);
+        isRefused = isRefused && !rlLoadShaderDataFromMemory(part.data(), part.size()).Version;
+    }
+    Check(isRefused && !rlLoadShaderDataFromMemory(NULL, 5).Version, "damaged shader files");
+}
+
 static void TestTiming()
 {
     int zeroFrames = 0;
@@ -2946,6 +3295,8 @@ int main()
     TestPoses();
     TestAnimatedModels();
     TestAnimationLoading();
+    TestShaders();
+    TestShaderLoading();
     // Before TestWindow: Windows slows down a hidden window after its opacity has changed
     TestTiming();
     TestWindow();

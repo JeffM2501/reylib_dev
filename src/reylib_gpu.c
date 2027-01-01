@@ -17,6 +17,8 @@ typedef struct RLGpuDrawCall
     bool HasHoles;              // Can have empty pixels, which must not hide anything in 3D
     uint32_t View;              // Position in the views of the batch, counted from 1. 0 is 2D.
     uint32_t Lights;            // The same for the lights, 0 is without
+    uint32_t Shader;            // And for custom shaders with their values
+    bool IsLit;
 
     // The buffers of a mesh, or NULL for triangles that are in the batch
     SDL_GPUBuffer* MeshVertices;
@@ -39,6 +41,23 @@ typedef struct RLGpuInstance
     RLColor Emission;           // The alpha is how shiny it is
     uint32_t FirstBone;         // Position in the bones of the batch, only for meshes that bend
 }RLGpuInstance;
+
+// A custom shader with the values and textures that it had when something was drawn
+typedef struct RLGpuShaderState
+{
+    RLGpuShader* Shader;
+    uint32_t FirstValue;        // Position in the shader values of the batch
+    RLGpuShaderTexture Textures[RL_MAX_SHADER_TEXTURES];
+}RLGpuShaderState;
+
+// What the pixel shader of every custom shader gets, in the same order as in reylib_shader.hlsl
+typedef struct RLGpuShaderFrame
+{
+    RLGpuLights Lights;
+    float TargetSize[2];
+    float HasHoles;
+    float IsLit;
+}RLGpuShaderFrame;
 
 // Draw calls that go to the same target without another one in between
 typedef struct RLGpuPass
@@ -74,6 +93,7 @@ typedef struct RLGpuDrawState
     RLRectangle2F Scissor;
 
     RLBlendMode Blend;
+    RLGpuShader* Shader;        // NULL without a custom one
 }RLGpuDrawState;
 
 typedef struct RLGpuBatch
@@ -109,6 +129,14 @@ typedef struct RLGpuBatch
     RLGpuLights* Lights;
     uint32_t LightsCount;
     uint32_t LightsCapacity;
+
+    RLGpuShaderState* Shaders;
+    uint32_t ShaderCount;
+    uint32_t ShaderCapacity;
+
+    uint8_t* ShaderValues;      // In bytes
+    uint32_t ShaderValuesSize;
+    uint32_t ShaderValuesCapacity;
 
     SDL_FColor ClearColor;      // Of the window
 
@@ -159,7 +187,13 @@ typedef enum RLGpuDrawKind
 
 // One for each blend mode, SDL_GPUSampleCount, depth mode, SDL_GPUCullMode, without and with holes, and kind. Created when they are first used.
 #define SAMPLE_COUNT_OPTIONS 4
-static SDL_GPUGraphicsPipeline* Pipelines[RLBM_MAX][SAMPLE_COUNT_OPTIONS][DEPTH_MODES][3][2][DRAW_KINDS] = { 0 };
+typedef struct RLGpuPipelines
+{
+    SDL_GPUGraphicsPipeline* Items[RLBM_MAX][SAMPLE_COUNT_OPTIONS][DEPTH_MODES][3][2][DRAW_KINDS];
+}RLGpuPipelines;
+
+static RLGpuPipelines Pipelines = { 0 };        // Custom shaders have their own
+static RLGpuShader* FirstShader = NULL;
 static SDL_GPUSampler* Samplers[2][3] = { 0 };    // One for each RLTextureFilter and RLTextureWrap
 static SDL_GPUTexture* WhiteTexture = NULL;
 
@@ -179,11 +213,12 @@ static uint32_t DepthHeight = 0;
 static bool IsWindow3D = false;         // Something in this frame was drawn to the window in 3D
 static bool IsDepthKept = false;        // The recording goes on from an earlier part of the frame, see FlushFrame
 
-// Either of them, the other one is NULL
+// One of them, the others are NULL
 typedef struct RLGpuPendingRelease
 {
     SDL_GPUTexture* Texture;
     SDL_GPUBuffer* Buffer;
+    RLGpuShader* Shader;
 }RLGpuPendingRelease;
 
 static RLGpuPendingRelease* PendingReleases = NULL;
@@ -208,7 +243,7 @@ static bool EnsureCapacity(void** items, uint32_t* capacity, uint32_t needed, si
     return true;
 }
 
-typedef enum RLGpuShader
+typedef enum RLGpuOwnShader
 {
     SHADER_VERTEX,
     SHADER_MESH,
@@ -220,9 +255,9 @@ typedef enum RLGpuShader
     SHADER_CUTOUT,          // What is fully transparent does not count as drawn
     SHADER_LIT,
     SHADER_LIT_CUTOUT
-}RLGpuShader;
+}RLGpuOwnShader;
 
-static SDL_GPUShader* CreateShader(RLGpuShader shader)
+static SDL_GPUShader* CreateShader(RLGpuOwnShader shader)
 {
     static const struct
     {
@@ -319,10 +354,11 @@ static void SetBlendState(SDL_GPUColorTargetBlendState* state, RLBlendMode mode)
     }
 }
 
-// Returns NULL on failure
-static SDL_GPUGraphicsPipeline* GetPipeline(RLBlendMode mode, SDL_GPUSampleCount sampleCount, RLGpuDepthMode depthMode, SDL_GPUCullMode cull, bool hasHoles, RLGpuDrawKind kind)
+// A NULL shader is the one of the library. Returns NULL on failure.
+static SDL_GPUGraphicsPipeline* GetPipeline(const RLGpuShader* shader, RLBlendMode mode, SDL_GPUSampleCount sampleCount, RLGpuDepthMode depthMode, SDL_GPUCullMode cull, bool hasHoles, RLGpuDrawKind kind)
 {
-    SDL_GPUGraphicsPipeline** pipeline = &Pipelines[mode][sampleCount][depthMode][cull][hasHoles][kind];
+    RLGpuPipelines* pipelines = shader ? shader->Pipelines : &Pipelines;
+    SDL_GPUGraphicsPipeline** pipeline = &pipelines->Items[mode][sampleCount][depthMode][cull][hasHoles][kind];
     if (*pipeline)
         return *pipeline;
 
@@ -332,9 +368,9 @@ static SDL_GPUGraphicsPipeline* GetPipeline(RLBlendMode mode, SDL_GPUSampleCount
     bool isLit = kind == DRAW_LIT_MESH || kind == DRAW_LIT_BONE_MESH;
     bool hasBones = kind == DRAW_BONE_MESH || kind == DRAW_LIT_BONE_MESH;
 
-    static const RLGpuShader vertexShaders[DRAW_KINDS] = { SHADER_VERTEX, SHADER_MESH, SHADER_LIT_MESH, SHADER_BONE_MESH, SHADER_LIT_BONE_MESH };
-    SDL_GPUShader* vertexShader = CreateShader(vertexShaders[kind]);
-    SDL_GPUShader* fragmentShader = CreateShader(isLit ? (isCutout ? SHADER_LIT_CUTOUT : SHADER_LIT) : isCutout ? SHADER_CUTOUT : SHADER_FRAGMENT);
+    static const RLGpuOwnShader vertexShaders[DRAW_KINDS] = { SHADER_VERTEX, SHADER_MESH, SHADER_LIT_MESH, SHADER_BONE_MESH, SHADER_LIT_BONE_MESH };
+    SDL_GPUShader* vertexShader = shader ? shader->Stages[!isMesh ? RLSS_VERTEX : hasBones ? RLSS_BONE_MESH : RLSS_MESH] : CreateShader(vertexShaders[kind]);
+    SDL_GPUShader* fragmentShader = shader ? shader->Stages[RLSS_PIXEL] : CreateShader(isLit ? (isCutout ? SHADER_LIT_CUTOUT : SHADER_LIT) : isCutout ? SHADER_CUTOUT : SHADER_FRAGMENT);
 
     if (vertexShader && fragmentShader)
     {
@@ -410,23 +446,44 @@ static SDL_GPUGraphicsPipeline* GetPipeline(RLBlendMode mode, SDL_GPUSampleCount
         *pipeline = SDL_CreateGPUGraphicsPipeline(rlGpuState.Device, &info);
     }
 
-    if (vertexShader)
+    // Custom ones are kept for the next pipeline
+    if (vertexShader && !shader)
         SDL_ReleaseGPUShader(rlGpuState.Device, vertexShader);
-    if (fragmentShader)
+    if (fragmentShader && !shader)
         SDL_ReleaseGPUShader(rlGpuState.Device, fragmentShader);
 
     return *pipeline;
 }
 
-static void ReleasePipelines(void)
+static void ReleasePipelines(RLGpuPipelines* pipelines)
 {
-    SDL_GPUGraphicsPipeline** all = &Pipelines[0][0][0][0][0][0];
-    for (size_t i = 0; i < sizeof(Pipelines) / sizeof(*all); i++)
+    SDL_GPUGraphicsPipeline** all = &pipelines->Items[0][0][0][0][0][0];
+    for (size_t i = 0; i < sizeof(RLGpuPipelines) / sizeof(*all); i++)
     {
         if (all[i])
             SDL_ReleaseGPUGraphicsPipeline(rlGpuState.Device, all[i]);
         all[i] = NULL;
     }
+}
+
+static void ReleaseShaderStages(RLGpuShader* shader)
+{
+    ReleasePipelines(shader->Pipelines);
+    for (int i = 0; i < RLSS_MAX; i++)
+    {
+        if (shader->Stages[i])
+            SDL_ReleaseGPUShader(rlGpuState.Device, shader->Stages[i]);
+        shader->Stages[i] = NULL;
+    }
+}
+
+static void FreeShader(RLGpuShader* shader)
+{
+    SDL_free(shader->Pipelines);
+    SDL_free(shader->Values);
+    SDL_free(shader->ValueData);
+    SDL_free(shader->Textures);
+    SDL_free(shader);
 }
 
 static bool CreateDefaultResources(void)
@@ -527,7 +584,7 @@ bool rlGpuInit(SDL_Window* window, bool vsync, bool antialiasing)
 
     WindowSampleCount = antialiasing ? GetSupportedSampleCount(SDL_GPU_SAMPLECOUNT_4) : SDL_GPU_SAMPLECOUNT_1;
 
-    if (!GetPipeline(RLBM_ALPHA, WindowSampleCount, DEPTH_NONE, SDL_GPU_CULLMODE_NONE, true, DRAW_BATCH) || !CreateDefaultResources())
+    if (!GetPipeline(NULL, RLBM_ALPHA, WindowSampleCount, DEPTH_NONE, SDL_GPU_CULLMODE_NONE, true, DRAW_BATCH) || !CreateDefaultResources())
     {
         rlGpuShutdown();
         return false;
@@ -544,6 +601,11 @@ static void ReleasePending(void)
             SDL_ReleaseGPUTexture(rlGpuState.Device, PendingReleases[i].Texture);
         if (PendingReleases[i].Buffer)
             SDL_ReleaseGPUBuffer(rlGpuState.Device, PendingReleases[i].Buffer);
+        if (PendingReleases[i].Shader)
+        {
+            ReleaseShaderStages(PendingReleases[i].Shader);
+            FreeShader(PendingReleases[i].Shader);
+        }
     }
 
     PendingReleaseCount = 0;
@@ -559,6 +621,8 @@ static void ResetBatch(void)
     Batch.PassCount = 0;
     Batch.ViewCount = 0;
     Batch.LightsCount = 0;
+    Batch.ShaderCount = 0;
+    Batch.ShaderValuesSize = 0;
 }
 
 // For when drawing is not possible. The passes stay, so that new targets are still cleared.
@@ -593,7 +657,11 @@ void rlGpuShutdown(void)
         SDL_ReleaseGPUTexture(rlGpuState.Device, MultisampleTexture);
     if (DepthTexture)
         SDL_ReleaseGPUTexture(rlGpuState.Device, DepthTexture);
-    ReleasePipelines();
+    ReleasePipelines(&Pipelines);
+
+    // The program still has these, and frees them later
+    for (RLGpuShader* shader = FirstShader; shader; shader = shader->Next)
+        ReleaseShaderStages(shader);
     if (Batch.VertexBuffer)
         SDL_ReleaseGPUBuffer(rlGpuState.Device, Batch.VertexBuffer);
     if (Batch.IndexBuffer)
@@ -618,6 +686,8 @@ void rlGpuShutdown(void)
     SDL_free(Batch.Passes);
     SDL_free(Batch.Views);
     SDL_free(Batch.Lights);
+    SDL_free(Batch.Shaders);
+    SDL_free(Batch.ShaderValues);
     SDL_free(PendingReleases);
 
     Batch = (RLGpuBatch){ 0 };
@@ -830,6 +900,12 @@ void rlGpuSetBlendMode(RLBlendMode mode)
     State.Blend = isValid ? mode : RLBM_ALPHA;
 }
 
+void rlGpuSetShader(RLGpuShader* shader)
+{
+    // One from before rlShutdown can not be used
+    State.Shader = shader && shader->Stages[RLSS_PIXEL] ? shader : NULL;
+}
+
 void rlGpuSetScissor(const RLRectangle2F* scissor)
 {
     State.HasScissor = scissor != NULL;
@@ -920,9 +996,9 @@ static bool IsMirrored(const RLMatrix* matrix)
 }
 
 // Neighbouring draws that have all of this in common become one draw call
-static bool CanJoinDrawCall(const RLGpuDrawCall* call, SDL_GPUTexture* texture, RLTextureFilter filter, RLTextureWrap wrap, uint32_t view, uint32_t lights, SDL_GPUCullMode cull, const RLGpuMesh* mesh, bool hasBones)
+static bool CanJoinDrawCall(const RLGpuDrawCall* call, SDL_GPUTexture* texture, RLTextureFilter filter, RLTextureWrap wrap, uint32_t view, uint32_t lights, uint32_t shader, SDL_GPUCullMode cull, const RLGpuMesh* mesh, bool hasBones)
 {
-    if (call->View != view || call->Lights != lights || call->Cull != cull || call->MeshVertices != (mesh ? mesh->Vertices : NULL) || call->MeshBones != (hasBones ? mesh->Bones : NULL))
+    if (call->View != view || call->Lights != lights || call->Shader != shader || call->Cull != cull || call->MeshVertices != (mesh ? mesh->Vertices : NULL) || call->MeshBones != (hasBones ? mesh->Bones : NULL))
         return false;
 
     if (call->Texture != texture || call->Filter != filter || call->Wrap != wrap || call->Blend != State.Blend || call->HasScissor != State.HasScissor)
@@ -948,35 +1024,67 @@ static uint32_t GetBatchView(void)
     return Batch.ViewCount;
 }
 
+// Without lights, for custom shaders
+static const RLGpuLights NoLights = { { 0 }, { 1, 1, 1, 0 }, { { { 0 }, { 0 }, { 0 } } } };
+
 // The same for the lights, which also depend on the view
-static uint32_t GetBatchLights(void)
+static uint32_t GetBatchLights(bool isLit)
 {
+    RLGpuLights lights = isLit ? State.Lights : NoLights;
+
     // The view goes from the world to the camera, this is the way back
     const float* m = State.View.View.M;
     if (State.View.IsOrthographic)
     {
-        State.Lights.Viewer[0] = m[2];
-        State.Lights.Viewer[1] = m[6];
-        State.Lights.Viewer[2] = m[10];
-        State.Lights.Viewer[3] = 0;
+        lights.Viewer[0] = m[2];
+        lights.Viewer[1] = m[6];
+        lights.Viewer[2] = m[10];
+        lights.Viewer[3] = 0;
     }
     else
     {
         for (int i = 0; i < 3; i++)
-            State.Lights.Viewer[i] = -(m[i * 4] * m[12] + m[i * 4 + 1] * m[13] + m[i * 4 + 2] * m[14]);
-        State.Lights.Viewer[3] = 1;
+            lights.Viewer[i] = -(m[i * 4] * m[12] + m[i * 4 + 1] * m[13] + m[i * 4 + 2] * m[14]);
+        lights.Viewer[3] = 1;
     }
 
     // Only those that are used
-    size_t size = offsetof(RLGpuLights, Lights) + (size_t)State.Lights.Ambient[3] * sizeof(RLGpuLight);
-    if (Batch.LightsCount > 0 && SDL_memcmp(&Batch.Lights[Batch.LightsCount - 1], &State.Lights, size) == 0)
+    size_t size = offsetof(RLGpuLights, Lights) + (size_t)lights.Ambient[3] * sizeof(RLGpuLight);
+    if (Batch.LightsCount > 0 && SDL_memcmp(&Batch.Lights[Batch.LightsCount - 1], &lights, size) == 0)
         return Batch.LightsCount;
 
     if (!EnsureCapacity((void**)&Batch.Lights, &Batch.LightsCapacity, Batch.LightsCount + 1, sizeof(RLGpuLights)))
         return 0;
 
-    Batch.Lights[Batch.LightsCount++] = State.Lights;
+    Batch.Lights[Batch.LightsCount++] = lights;
     return Batch.LightsCount;
+}
+
+// The same for the custom shader
+static uint32_t GetBatchShader(void)
+{
+    const RLGpuShader* shader = State.Shader;
+    if (!shader)
+        return 0;
+
+    const RLGpuShaderState* last = Batch.ShaderCount > 0 ? &Batch.Shaders[Batch.ShaderCount - 1] : NULL;
+    if (last && last->Shader == shader && SDL_memcmp(last->Textures, shader->TextureData, sizeof(last->Textures)) == 0
+        && (shader->ValuesSize == 0 || SDL_memcmp(Batch.ShaderValues + last->FirstValue, shader->ValueData, shader->ValuesSize) == 0))
+        return Batch.ShaderCount;
+
+    if (!EnsureCapacity((void**)&Batch.Shaders, &Batch.ShaderCapacity, Batch.ShaderCount + 1, sizeof(RLGpuShaderState))
+        || !EnsureCapacity((void**)&Batch.ShaderValues, &Batch.ShaderValuesCapacity, Batch.ShaderValuesSize + shader->ValuesSize, 1))
+        return 0;
+
+    RLGpuShaderState* state = &Batch.Shaders[Batch.ShaderCount++];
+    state->Shader = State.Shader;
+    state->FirstValue = Batch.ShaderValuesSize;
+    SDL_memcpy(state->Textures, shader->TextureData, sizeof(state->Textures));
+
+    if (shader->ValuesSize > 0)
+        SDL_memcpy(Batch.ShaderValues + Batch.ShaderValuesSize, shader->ValueData, shader->ValuesSize);
+    Batch.ShaderValuesSize += shader->ValuesSize;
+    return Batch.ShaderCount;
 }
 
 // Returns the last draw call if it fits, or a new one that is still empty. A NULL mesh is for triangles in the batch.
@@ -993,6 +1101,12 @@ static RLGpuDrawCall* GetDrawCall(const RLTexture* source, SDL_GPUCullMode cull,
     if (texture && texture == CurrentTarget.Texture)
         return NULL;
 
+    for (uint32_t i = 0; State.Shader && CurrentTarget.Texture && i < RL_MAX_SHADER_TEXTURES; i++)
+    {
+        if (State.Shader->TextureData[i].Texture == CurrentTarget.Texture)
+            return NULL;
+    }
+
     if (!texture)
         texture = WhiteTexture;
 
@@ -1002,8 +1116,15 @@ static RLGpuDrawCall* GetDrawCall(const RLTexture* source, SDL_GPUCullMode cull,
 
     // Shapes have no normals, they always have plain colors
     bool isLit = mesh && State.HasLights;
-    uint32_t lights = isLit ? GetBatchLights() : 0;
-    if (isLit && lights == 0)
+
+    // Custom shaders always get them in 3D, for the place of the viewer
+    bool needsLights = isLit || (State.Shader && view > 0);
+    uint32_t lights = needsLights ? GetBatchLights(isLit) : 0;
+    if (needsLights && lights == 0)
+        return NULL;
+
+    uint32_t shader = GetBatchShader();
+    if (State.Shader && shader == 0)
         return NULL;
 
     if (!EnsureCapacity((void**)&Batch.Calls, &Batch.CallCapacity, Batch.CallCount + 1, sizeof(RLGpuDrawCall)))
@@ -1017,7 +1138,7 @@ static RLGpuDrawCall* GetDrawCall(const RLTexture* source, SDL_GPUCullMode cull,
         IsWindow3D = true;
 
     bool isFirstOfPass = Batch.CallCount == pass->FirstCall;
-    if (isFirstOfPass || !CanJoinDrawCall(&Batch.Calls[Batch.CallCount - 1], texture, filter, wrap, view, lights, cull, mesh, hasBones))
+    if (isFirstOfPass || !CanJoinDrawCall(&Batch.Calls[Batch.CallCount - 1], texture, filter, wrap, view, lights, shader, cull, mesh, hasBones))
     {
         RLGpuDrawCall call = { 0 };
         call.Texture = texture;
@@ -1030,6 +1151,8 @@ static RLGpuDrawCall* GetDrawCall(const RLTexture* source, SDL_GPUCullMode cull,
         call.HasHoles = mesh ? texture != WhiteTexture : cull == SDL_GPU_CULLMODE_NONE;
         call.View = view;
         call.Lights = lights;
+        call.Shader = shader;
+        call.IsLit = isLit;
         call.MeshVertices = mesh ? mesh->Vertices : NULL;
         call.MeshIndices = mesh ? mesh->Indices : NULL;
         call.MeshBones = hasBones ? mesh->Bones : NULL;
@@ -1350,6 +1473,43 @@ static bool GetScissorPixels(const RLGpuDrawCall* call, const RLGpuTarget* targe
     return right > left && bottom > top;
 }
 
+// Everything that custom shaders have besides what the others also have.
+// FrameData is what the last custom shader got, it is not sent again if the GPU still has it.
+static void PrepareShader(SDL_GPUCommandBuffer* commands, SDL_GPURenderPass* renderPass, const RLGpuDrawCall* call, const RLGpuTarget* target, RLGpuShaderFrame* frameData, bool isFrameKept)
+{
+    const RLGpuShaderState* state = &Batch.Shaders[call->Shader - 1];
+
+    RLGpuShaderFrame frame = { 0 };
+    frame.Lights = call->Lights > 0 ? Batch.Lights[call->Lights - 1] : NoLights;
+    frame.TargetSize[0] = (float)target->Width;
+    frame.TargetSize[1] = (float)target->Height;
+    frame.HasHoles = call->View > 0 && call->Blend != RLBM_REPLACE ? 1.0f : 0.0f;
+    frame.IsLit = call->IsLit ? 1.0f : 0.0f;
+    if (!isFrameKept || SDL_memcmp(&frame, frameData, sizeof(frame)) != 0)
+    {
+        SDL_PushGPUFragmentUniformData(commands, 0, &frame, sizeof(frame));
+        *frameData = frame;
+    }
+
+    if (state->Shader->ValuesSize > 0)
+    {
+        const uint8_t* values = Batch.ShaderValues + state->FirstValue;
+        SDL_PushGPUVertexUniformData(commands, 1, values, state->Shader->ValuesSize);
+        SDL_PushGPUFragmentUniformData(commands, 1, values, state->Shader->ValuesSize);
+    }
+
+    SDL_GPUTextureSamplerBinding bindings[RL_MAX_SHADER_TEXTURES];
+    for (int i = 0; i < RL_MAX_SHADER_TEXTURES; i++)
+    {
+        const RLGpuShaderTexture* texture = &state->Textures[i];
+        bindings[i].texture = texture->Texture ? texture->Texture : WhiteTexture;
+        bindings[i].sampler = Samplers[texture->Filter][texture->Wrap];
+    }
+
+    if (state->Shader->TextureSlots > 0)
+        SDL_BindGPUFragmentSamplers(renderPass, 1, bindings, state->Shader->TextureSlots);
+}
+
 // Width and height are the size of the target in the coordinates that are used for drawing.
 // IsLast says that nothing else will be drawn to it, and isDepthNeeded that its depth is still used later.
 static void RenderPass(SDL_GPUCommandBuffer* commands, const RLGpuPass* pass, uint32_t endCall, const RLGpuTarget* target, float width, float height, bool isLast, bool isDepthNeeded)
@@ -1388,6 +1548,8 @@ static void RenderPass(SDL_GPUCommandBuffer* commands, const RLGpuPass* pass, ui
         SDL_GPUGraphicsPipeline* previousPipeline = NULL;
         uint32_t previousView = 0;
         uint32_t previousLights = 0;
+        RLGpuShaderFrame shaderFrame;
+        bool isShaderFrameKept = false;
 
         for (uint32_t i = pass->FirstCall; i < endCall; i++)
         {
@@ -1398,8 +1560,8 @@ static void RenderPass(SDL_GPUCommandBuffer* commands, const RLGpuPass* pass, ui
                 continue;
 
             RLGpuDepthMode depthMode = !target->Depth ? DEPTH_NONE : call->View > 0 ? DEPTH_TEST : DEPTH_IGNORE;
-            RLGpuDrawKind kind = !call->MeshVertices ? DRAW_BATCH : call->MeshBones ? (call->Lights > 0 ? DRAW_LIT_BONE_MESH : DRAW_BONE_MESH) : call->Lights > 0 ? DRAW_LIT_MESH : DRAW_MESH;
-            SDL_GPUGraphicsPipeline* pipeline = GetPipeline(call->Blend, target->SampleCount, depthMode, call->Cull, call->HasHoles, kind);
+            RLGpuDrawKind kind = !call->MeshVertices ? DRAW_BATCH : call->MeshBones ? (call->IsLit ? DRAW_LIT_BONE_MESH : DRAW_BONE_MESH) : call->IsLit ? DRAW_LIT_MESH : DRAW_MESH;
+            SDL_GPUGraphicsPipeline* pipeline = GetPipeline(call->Shader > 0 ? Batch.Shaders[call->Shader - 1].Shader : NULL, call->Blend, target->SampleCount, depthMode, call->Cull, call->HasHoles, kind);
             if (!pipeline)
                 continue;
 
@@ -1416,9 +1578,16 @@ static void RenderPass(SDL_GPUCommandBuffer* commands, const RLGpuPass* pass, ui
                 SDL_PushGPUVertexUniformData(commands, 0, matrix->M, sizeof(matrix->M));
             }
 
-            if (call->Lights > 0 && call->Lights != previousLights)
+            if (call->Shader > 0)
+            {
+                PrepareShader(commands, renderPass, call, target, &shaderFrame, isShaderFrameKept);
+                isShaderFrameKept = true;
+                previousLights = 0;     // Its lights took their place
+            }
+            else if (call->Lights > 0 && call->Lights != previousLights)
             {
                 SDL_PushGPUFragmentUniformData(commands, 0, &Batch.Lights[call->Lights - 1], sizeof(RLGpuLights));
+                isShaderFrameKept = false;
                 previousLights = call->Lights;
             }
 
@@ -1727,6 +1896,12 @@ static bool IsInBatch(const SDL_GPUTexture* texture)
         if (Batch.Calls[i].Texture == texture)
             return true;
     }
+
+    for (uint32_t i = 0; i < Batch.ShaderCount * RL_MAX_SHADER_TEXTURES; i++)
+    {
+        if (Batch.Shaders[i / RL_MAX_SHADER_TEXTURES].Textures[i % RL_MAX_SHADER_TEXTURES].Texture == texture)
+            return true;
+    }
     return false;
 }
 
@@ -1850,8 +2025,17 @@ void rlGpuReleaseTexture(SDL_GPUTexture* texture)
     if (!rlGpuState.Device || !texture)
         return;
 
+    for (RLGpuShader* shader = FirstShader; shader; shader = shader->Next)
+    {
+        for (int i = 0; i < RL_MAX_SHADER_TEXTURES; i++)
+        {
+            if (shader->TextureData[i].Texture == texture)
+                shader->TextureData[i].Texture = NULL;
+        }
+    }
+
     if (EnsureCapacity((void**)&PendingReleases, &PendingReleaseCapacity, PendingReleaseCount + 1, sizeof(RLGpuPendingRelease)))
-        PendingReleases[PendingReleaseCount++] = (RLGpuPendingRelease){ texture, NULL };
+        PendingReleases[PendingReleaseCount++] = (RLGpuPendingRelease){ texture, NULL, NULL };
 }
 
 static void ReleaseBuffer(SDL_GPUBuffer* buffer)
@@ -1860,7 +2044,7 @@ static void ReleaseBuffer(SDL_GPUBuffer* buffer)
         return;
 
     if (EnsureCapacity((void**)&PendingReleases, &PendingReleaseCapacity, PendingReleaseCount + 1, sizeof(RLGpuPendingRelease)))
-        PendingReleases[PendingReleaseCount++] = (RLGpuPendingRelease){ NULL, buffer };
+        PendingReleases[PendingReleaseCount++] = (RLGpuPendingRelease){ NULL, buffer, NULL };
 }
 
 static bool UploadToBuffer(SDL_GPUBuffer* buffer, const void* data, uint32_t size, uint32_t offset)
@@ -1961,4 +2145,116 @@ bool rlGpuUpdateMesh(const RLGpuMesh* mesh, const RLVertex* vertices, uint32_t v
     }
 
     return UploadToBuffer(mesh->Vertices, vertices, vertexCount * (uint32_t)sizeof(RLVertex), firstVertex * (uint32_t)sizeof(RLVertex));
+}
+
+static void* CopyItems(const void* items, size_t size)
+{
+    void* copy = SDL_malloc(size > 0 ? size : 1);
+    if (copy && size > 0)
+        SDL_memcpy(copy, items, size);
+    return copy;
+}
+
+static bool CreateShaderStages(RLGpuShader* shader, const RLShaderData* data)
+{
+    static const char* const names[RLSS_MAX] = { "RLBatchEntry", "RLMeshEntry", "RLBoneMeshEntry", "RLPixelEntry" };
+
+    SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(rlGpuState.Device);
+    RLShaderFormat format = formats & SDL_GPU_SHADERFORMAT_DXIL ? RLSF_DXIL : formats & SDL_GPU_SHADERFORMAT_SPIRV ? RLSF_SPIRV : RLSF_MSL;
+    static const SDL_GPUShaderFormat sdlFormats[RLSF_MAX] = { SDL_GPU_SHADERFORMAT_DXIL, SDL_GPU_SHADERFORMAT_SPIRV, SDL_GPU_SHADERFORMAT_MSL };
+
+    for (int i = 0; i < RLSS_MAX; i++)
+    {
+        const RLShaderCode* code = &data->Codes[format][i];
+        if (!code->Code || code->Size == 0)
+            return SDL_SetError("it was not compiled for %s", SDL_GetGPUDeviceDriver(rlGpuState.Device));
+
+        bool isPixel = i == RLSS_PIXEL;
+        SDL_GPUShaderCreateInfo info = { 0 };
+        info.stage = isPixel ? SDL_GPU_SHADERSTAGE_FRAGMENT : SDL_GPU_SHADERSTAGE_VERTEX;
+        info.format = sdlFormats[format];
+        info.code = (const Uint8*)code->Code;
+        info.code_size = code->Size;
+        info.entrypoint = names[i];
+        info.num_uniform_buffers = shader->ValuesSize > 0 ? 2 : 1;
+        info.num_samplers = isPixel ? 1 + shader->TextureSlots : 0;
+        info.num_storage_buffers = i == RLSS_BONE_MESH ? 1 : 0;
+
+        shader->Stages[i] = SDL_CreateGPUShader(rlGpuState.Device, &info);
+        if (!shader->Stages[i])
+            return false;
+    }
+
+    // Direct3D only looks at the code now. It is better to know here than when something is drawn.
+    return GetPipeline(shader, RLBM_ALPHA, WindowSampleCount, DEPTH_NONE, SDL_GPU_CULLMODE_NONE, true, DRAW_BATCH) != NULL;
+}
+
+RLGpuShader* rlGpuCreateShader(const RLShaderData* data)
+{
+    if (!rlGpuState.Device)
+        return NULL;
+
+    RLGpuShader* shader = (RLGpuShader*)SDL_calloc(1, sizeof(RLGpuShader));
+    if (!shader)
+        return NULL;
+
+    shader->Pipelines = (RLGpuPipelines*)SDL_calloc(1, sizeof(RLGpuPipelines));
+    shader->Values = (RLShaderValue*)CopyItems(data->Values, data->ValueCount * sizeof(RLShaderValue));
+    shader->ValueCount = data->ValueCount;
+    shader->ValueData = (uint8_t*)SDL_calloc(1, data->ValuesSize + 1);
+    shader->ValuesSize = data->ValuesSize;
+    shader->Textures = (RLShaderTexture*)CopyItems(data->Textures, data->TextureCount * sizeof(RLShaderTexture));
+    shader->TextureCount = data->TextureCount;
+    for (uint32_t i = 0; i < data->TextureCount; i++)
+        shader->TextureSlots = SDL_max(shader->TextureSlots, data->Textures[i].Number);
+
+    if (!shader->Pipelines || !shader->Values || !shader->ValueData || !shader->Textures)
+    {
+        FreeShader(shader);
+        return NULL;
+    }
+
+    if (!CreateShaderStages(shader, data))
+    {
+        SDL_Log("reylib: could not create a shader: %s", SDL_GetError());
+        ReleaseShaderStages(shader);
+        FreeShader(shader);
+        return NULL;
+    }
+
+    shader->Next = FirstShader;
+    FirstShader = shader;
+    return shader;
+}
+
+void rlGpuDestroyShader(RLGpuShader* shader)
+{
+    if (!shader)
+        return;
+
+    RLGpuShader** link = &FirstShader;
+    while (*link && *link != shader)
+        link = &(*link)->Next;
+    if (*link)
+        *link = shader->Next;
+
+    if (State.Shader == shader)
+        State.Shader = NULL;
+    if (WindowState.Shader == shader)
+        WindowState.Shader = NULL;
+
+    // After rlShutdown there is nothing left to wait for
+    if (!shader->Stages[RLSS_PIXEL])
+        FreeShader(shader);
+    else if (EnsureCapacity((void**)&PendingReleases, &PendingReleaseCapacity, PendingReleaseCount + 1, sizeof(RLGpuPendingRelease)))
+        PendingReleases[PendingReleaseCount++] = (RLGpuPendingRelease){ NULL, NULL, shader };
+}
+
+void rlGpuSetShaderTexture(RLGpuShader* shader, uint32_t number, const RLTexture* texture)
+{
+    // The same as in GetDrawCall
+    RLGpuShaderTexture* slot = &shader->TextureData[number - 1];
+    slot->Texture = (SDL_GPUTexture*)texture->Texture;
+    slot->Filter = texture->Filter == RLTF_NEAREST ? RLTF_NEAREST : RLTF_LINEAR;
+    slot->Wrap = texture->Wrap == RLTW_REPEAT || texture->Wrap == RLTW_MIRROR ? texture->Wrap : RLTW_CLAMP;
 }

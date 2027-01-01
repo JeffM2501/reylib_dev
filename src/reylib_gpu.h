@@ -11,6 +11,7 @@
 #include "reylib_lights.h"
 #include "reylib_meshes.h"
 #include "reylib_render.h"
+#include "reylib_shaders.h"
 #include "reylib_textures.h"
 
 // Internal SDL_GPU layer: owns the device and the batch, for 2D and 3D.
@@ -172,6 +173,44 @@ typedef struct RLGpuBoneRange
 // Once for every transform, those come before the one that is set. Does nothing without a view.
 // Without bones, or with fewer than the mesh needs, it does not bend.
 void rlGpuDrawMesh(const RLGpuMesh* mesh, const RLMaterial* material, const RLMatrix* transforms, uint32_t count, const RLGpuBoneRange* bones);
+
+// A texture of a custom shader, as the GPU needs it
+typedef struct RLGpuShaderTexture
+{
+    SDL_GPUTexture* Texture;    // NULL is white
+    RLTextureFilter Filter;
+    RLTextureWrap Wrap;
+}RLGpuShaderTexture;
+
+// A custom shader
+typedef struct RLGpuShader
+{
+    SDL_GPUShader* Stages[RLSS_MAX];            // All NULL after rlGpuShutdown
+    struct RLGpuPipelines* Pipelines;           // Created when they are first used
+
+    RLShaderValue* Values;
+    uint32_t ValueCount;
+    uint32_t ValuesSize;
+    uint8_t* ValueData;                         // For what is drawn from now on
+
+    RLShaderTexture* Textures;
+    uint32_t TextureCount;
+    uint32_t TextureSlots;                      // The largest number of a texture
+    RLGpuShaderTexture TextureData[RL_MAX_SHADER_TEXTURES];     // The first has the number 1
+
+    struct RLGpuShader* Next;                   // All shaders are in one list
+}RLGpuShader;
+
+// Returns NULL on failure. The values and textures in the data have to be valid.
+RLGpuShader* rlGpuCreateShader(const RLShaderData* data);
+
+// Safe to call for a shader that was used this frame
+void rlGpuDestroyShader(RLGpuShader* shader);
+
+// Applies to everything recorded from now on, until the frame ends. NULL is without.
+void rlGpuSetShader(RLGpuShader* shader);
+
+void rlGpuSetShaderTexture(RLGpuShader* shader, uint32_t number, const RLTexture* texture);
 
 // Records a quad without a texture, corners in order around the edge
 void rlGpuDrawQuad(const RLGpuVertex corners[4]);
