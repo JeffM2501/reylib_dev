@@ -55,8 +55,21 @@ msbuild build/math_test.vcxproj -p:Configuration=Debug -p:Platform=x64 -m -v:m
 
 - Programs are in `bin/<platform>/<configuration>`. Both tests print `FAIL` for what went wrong and return the number of failures.
 - `api_test` opens a window and needs a GPU or a software driver. Without a screen use `SDL_AUDIO_DRIVER=dummy xvfb-run -a ./api_test`, as `.github/workflows/linux.yml` does.
-- To build one example use its folder and name, such as `make -C build core_input_keys`. Examples run until their window is closed, so do not wait for them to end.
+- To build one example use its folder and name, such as `make -C build core_input_keys`. Examples run until their window is closed, so do not start them directly. See below.
 - After adding or removing a source file or an example, run premake again.
+
+## Look at the result
+
+A program that compiles can still draw the wrong thing. After you change or add an example, run it and look at the picture:
+```
+python tools/run_example.py core_input_keys --frames 90 --screenshot moved.png --input "10 down Right; 60 up Right; 89 shot before_end.png"
+```
+- It needs the example to be built, and shows no window. Without `--screenshot` the picture is in `build/captures`.
+- `--input` plays keys, mouse and typed text, and takes more screenshots. `examples/capture.h` lists the commands.
+- Every frame is 1/60 of a second for the program, so a run can be repeated. A few pixels can still differ in 3D.
+- After a change to the library, `--all` runs every example that is built and reports the ones that fail. It takes about a minute, and does not know if a picture is right.
+- In your own game, include `examples/capture.h` as it says at its top, and give the path of the program instead of a name.
+- Without a screen, put `xvfb-run -a` in front.
 
 ## Design rules
 

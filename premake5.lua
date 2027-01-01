@@ -203,6 +203,16 @@ local function reylib_program()
     end
 end
 
+-- Examples can also run without a user, see examples/capture.h
+local function reylib_example()
+    files { "examples/capture.h" }
+    forceincludes { "examples/capture.h" }
+    defines { "CAPTURE_IMPLEMENTATION" }
+    include_sdl()
+    reylib_program()
+    debugdir "%{cfg.targetdir}"
+end
+
 workspace "reylib"
     location "build"
     configurations { "Debug", "Release" }
@@ -274,21 +284,18 @@ group "examples"
 project "basic_window"
     language "C"
     files { "examples/basic/*.c" }
-    reylib_program()
-    debugdir "%{cfg.targetdir}"
+    reylib_example()
     postbuildcommands { '{COPYDIR} "' .. path.getabsolute("examples/basic/resources") .. '" "%{cfg.targetdir}/resources"' }
 
 project "basic_3d"
     language "C"
     files { "examples/basic_3d/*.c" }
-    reylib_program()
-    debugdir "%{cfg.targetdir}"
+    reylib_example()
 
 project "model_viewer"
     language "C"
     files { "examples/model_viewer/*.c" }
-    reylib_program()
-    debugdir "%{cfg.targetdir}"
+    reylib_example()
 
 -- In the folder with the same name, as a solution can not have both next to each other
 group "examples/shaders"
@@ -296,8 +303,7 @@ group "examples/shaders"
 project "shaders"
     language "C"
     files { "examples/shaders/shaders.c", "examples/shaders/water.h", "examples/shaders/dissolve.h", "examples/shaders/old_screen.h" }
-    reylib_program()
-    debugdir "%{cfg.targetdir}"
+    reylib_example()
 
 -- Every .c file in these folders is a program of its own, called for example core_input_keys.
 -- To add one, put the file there and run premake again.
@@ -328,11 +334,7 @@ for _, category in ipairs { "core", "shapes", "textures", "text", "models", "sha
                 filter {}
 
                 includedirs { "examples" }
-                if io.readfile(source):find('#include "SDL3/', 1, true) then
-                    include_sdl()   -- For its threads
-                end
-                reylib_program()
-                debugdir "%{cfg.targetdir}"
+                reylib_example()
                 dependson { "basic_window" }    -- It copies the resources
         end
     end

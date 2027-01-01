@@ -78,6 +78,8 @@ All of them are in the Visual Studio solution and the makefiles that premake cre
 
 They need no other files, pictures and sounds are made in code. The only exceptions are two that show `resources/parrots.png`, which is copied next to the programs. Some in `text` use a font of the system. What the keys do is written in the window. `examples/examples.h` has a few helpers for them, such as buttons and random numbers, that are not part of reylib.
 
+To get a picture of an example without opening its window, for tests or documentation, build it and run `python tools/run_example.py core_input_keys`. It can also play input, see `examples/capture.h`.
+
 Finding functions
 -----------------
 [docs/API.md](docs/API.md) lists every function and type with its comment. If you know raylib, [docs/RAYLIB_TO_REYLIB.md](docs/RAYLIB_TO_REYLIB.md) says what is different.
