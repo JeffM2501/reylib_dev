@@ -78,6 +78,7 @@ extern "C" {            // Prevents name mangling of functions
     }RLModel;
 
     // The data is not needed afterwards, but rlGetRayCollisionModel uses it. The textures get mipmaps.
+    // Loading and destroying works in any thread. To draw from other threads, see reylib_mesh_lists.h.
     RL_API RLModel rlLoadModelFromData(const RLModelData* data);
     RL_API void rlDestroyModel(const RLModel* model);
 

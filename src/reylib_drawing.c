@@ -1,6 +1,7 @@
 #include "reylib_drawing.h"
 #include "reylib_gpu.h"
 #include "reylib_math.h"
+#include "reylib_memory.h"
 
 #include <math.h>
 
@@ -175,6 +176,43 @@ void rlDrawTextureNinePatch(RLTexture texture, RLRectangle2F sourceRect, RLBorde
                 DrawTextureQuad(&texture, source, dest, 0, RLPoint2FZeros, tint);
         }
     }
+}
+
+void rlDrawTriangles(const RLTexture* texture, const RLVertex2D* vertices, uint32_t vertexCount, const uint32_t* indices, uint32_t indexCount)
+{
+    indexCount -= indexCount % 3;
+    if (!vertices || !indices || indexCount == 0)
+        return;
+
+    // User interfaces have all of their vertices in one array and draw a small part of them in each call
+    uint32_t first = indices[0];
+    uint32_t last = indices[0];
+    for (uint32_t i = 1; i < indexCount; i++)
+    {
+        first = SDL_min(first, indices[i]);
+        last = SDL_max(last, indices[i]);
+    }
+
+    if (last >= vertexCount)
+        return;
+
+    size_t usedCount = (size_t)(last - first) + 1;
+    RLGpuVertex* gpuVertices = rlMemAlloc(usedCount * sizeof(RLGpuVertex) + indexCount * sizeof(uint32_t));
+    if (!gpuVertices)
+        return;
+
+    for (size_t i = 0; i < usedCount; i++)
+    {
+        const RLVertex2D* vertex = &vertices[first + i];
+        gpuVertices[i] = (RLGpuVertex){ vertex->Position.X, vertex->Position.Y, 0, vertex->TexCoord.X, vertex->TexCoord.Y, vertex->Color, { -1e9f, -1e9f, 1e9f, 1e9f } };
+    }
+
+    uint32_t* gpuIndices = (uint32_t*)(gpuVertices + usedCount);
+    for (uint32_t i = 0; i < indexCount; i++)
+        gpuIndices[i] = indices[i] - first;
+
+    rlGpuDrawTriangles(texture, gpuVertices, (uint32_t)usedCount, gpuIndices, indexCount);
+    rlMemFree(gpuVertices);
 }
 
 void rlDrawBillboard(RLTexture texture, RLPoint3F center, float height, RLColor tint)

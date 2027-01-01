@@ -1,6 +1,7 @@
 #include "reylib_models.h"
 #include "reylib_gpu.h"
 #include "reylib_math.h"
+#include "reylib_mesh_lists.h"
 #include "reylib_memory.h"
 
 #include "SDL3/SDL_stdinc.h"
@@ -408,7 +409,7 @@ bool rlAddModelAnimations(RLModel* model, const RLModelData* data)
 }
 
 // The bones of all skins, for one instance after another
-static bool AddSkinBones(const RLModel* model, const RLMatrix* places, uint32_t count, RLGpuBoneRange* range)
+static bool AddSkinBones(RLGpuMeshList* list, const RLModel* model, const RLMatrix* places, uint32_t count, RLGpuBoneRange* range)
 {
     uint64_t stride = 0;
     for (uint32_t i = 0; i < model->SkinCount; i++)
@@ -416,7 +417,8 @@ static bool AddSkinBones(const RLModel* model, const RLMatrix* places, uint32_t 
     if (stride == 0 || stride * count > UINT32_MAX)
         return false;
 
-    RLGpuBone* bone = rlGpuAddBones((uint32_t)stride * count, &range->First);
+    uint32_t total = (uint32_t)stride * count;
+    RLGpuBone* bone = list ? rlGpuAddMeshListBones(list, total, &range->First) : rlGpuAddBones(total, &range->First);
     if (!bone)
         return false;
     range->Stride = (uint32_t)stride;
@@ -437,9 +439,18 @@ static bool AddSkinBones(const RLModel* model, const RLMatrix* places, uint32_t 
     return true;
 }
 
-void rlDrawModelInstanced(const RLModel* model, const RLPose* poses, const RLMatrix* transforms, uint32_t count, RLColor tint)
+static void DrawMesh(RLGpuMeshList* list, const RLGpuMesh* mesh, const RLMaterial* material, const RLMatrix* transforms, uint32_t count, const RLGpuBoneRange* bones)
 {
-    if (!model->Parts || !transforms || count == 0 || !rlGpuGetView())
+    if (list)
+        rlGpuAddToMeshList(list, mesh, material, transforms, count, bones);
+    else
+        rlGpuDrawMesh(mesh, material, transforms, count, bones);
+}
+
+// Without a list it is drawn right away. With one this can be any thread, so nothing here may use the state of the main thread.
+static void DrawModel(RLGpuMeshList* list, const RLModel* model, const RLPose* poses, const RLMatrix* transforms, uint32_t count, RLColor tint)
+{
+    if (!model->Parts || !transforms || count == 0)
         return;
 
     // First the places of the parts, then those of the bones
@@ -456,7 +467,7 @@ void rlDrawModelInstanced(const RLModel* model, const RLPose* poses, const RLMat
         GetBonePlaces(model->Bones, boneCount, poses ? &poses[i] : NULL, places + (size_t)i * boneCount);
 
     RLGpuBoneRange bones = { 0 };
-    bool hasSkins = boneCount > 0 && model->Skins && AddSkinBones(model, places, count, &bones);
+    bool hasSkins = boneCount > 0 && model->Skins && AddSkinBones(list, model, places, count, &bones);
 
     for (uint32_t i = 0; i < model->PartCount; i++)
     {
@@ -475,7 +486,7 @@ void rlDrawModelInstanced(const RLModel* model, const RLPose* poses, const RLMat
             range.Count = model->Skins[part->Skin].BoneCount;
             for (int32_t k = 0; k < part->Skin; k++)
                 range.First += model->Skins[k].BoneCount;
-            rlGpuDrawMesh(mesh, &material, transforms, count, &range);
+            DrawMesh(list, mesh, &material, transforms, count, &range);
             continue;
         }
 
@@ -485,11 +496,34 @@ void rlDrawModelInstanced(const RLModel* model, const RLPose* poses, const RLMat
             matrices[k] = hasBone ? rlMatrixMultiply(&places[(size_t)k * boneCount + part->Bone], &part->Transform) : part->Transform;
             matrices[k] = rlMatrixMultiply(&transforms[k], &matrices[k]);
         }
-        rlGpuDrawMesh(mesh, &material, matrices, count, NULL);
+        DrawMesh(list, mesh, &material, matrices, count, NULL);
     }
 
     if (matrices != &single)
         SDL_free(matrices);
+}
+
+void rlDrawModelInstanced(const RLModel* model, const RLPose* poses, const RLMatrix* transforms, uint32_t count, RLColor tint)
+{
+    if (rlGpuGetView())
+        DrawModel(NULL, model, poses, transforms, count, tint);
+}
+
+void rlAddModelInstanced(RLMeshList list, const RLModel* model, const RLPose* poses, const RLMatrix* transforms, uint32_t count, RLColor tint)
+{
+    if (list.List)
+        DrawModel((RLGpuMeshList*)list.List, model, poses, transforms, count, tint);
+}
+
+void rlAddModelPose(RLMeshList list, const RLModel* model, const RLPose* pose, const RLMatrix* transform, RLColor tint)
+{
+    const RLMatrix identity = RLMatrixIdentity;
+    rlAddModelInstanced(list, model, pose, transform ? transform : &identity, 1, tint);
+}
+
+void rlAddModel(RLMeshList list, const RLModel* model, const RLMatrix* transform, RLColor tint)
+{
+    rlAddModelPose(list, model, NULL, transform, tint);
 }
 
 void rlDrawModelPose(const RLModel* model, const RLPose* pose, const RLMatrix* transform, RLColor tint)

@@ -1,5 +1,6 @@
 #include "reylib_audio.h"
 #include "reylib_memory.h"
+#include "reylib_log.h"
 
 #include <math.h>
 
@@ -52,6 +53,7 @@ static float MasterVolume = 1;
 static Voice Voices[MAX_VOICES] = { 0 };
 static uint64_t VoicesStarted = 0;
 static Music* AllMusic = NULL;
+static SDL_SpinLock AllMusicLock = 0;           // Music can be loaded in any thread
 
 // Also gets rid of values that are not a number
 static float LimitValue(float value, float smallest, float largest)
@@ -182,7 +184,7 @@ static bool StartPlayer(Player* player)
         && SDL_BindAudioStream(Device, player->Stream);
 
     if (!player->IsActive)
-        SDL_Log("reylib: could not play audio: %s", SDL_GetError());
+        RL_LOG_WARNING("AUDIO: Could not play audio: %s", SDL_GetError());
 
     return player->IsActive;
 }
@@ -249,6 +251,26 @@ static void SetPlayerPan(Player* player, float pan)
 
 // Device
 
+static void LogDevice(void)
+{
+    RL_LOG_INFO("AUDIO: Device initialized successfully");
+    RL_LOG_INFO("    > Backend:       SDL | %s", SDL_GetCurrentAudioDriver());
+
+    const char* name = SDL_GetAudioDeviceName(Device);
+    if (name)
+        RL_LOG_INFO("    > Device:        %s", name);
+
+    SDL_AudioSpec spec;
+    int frames = 0;
+    if (SDL_GetAudioDeviceFormat(Device, &spec, &frames))
+    {
+        RL_LOG_INFO("    > Format:        %s", SDL_GetAudioFormatName(spec.format));
+        RL_LOG_INFO("    > Channels:      %d", spec.channels);
+        RL_LOG_INFO("    > Sample rate:   %d", spec.freq);
+        RL_LOG_INFO("    > Periods size:  %d", frames);
+    }
+}
+
 bool rlInitAudio(void)
 {
     if (Device)
@@ -256,19 +278,20 @@ bool rlInitAudio(void)
 
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
     {
-        SDL_Log("reylib: could not start audio: %s", SDL_GetError());
+        RL_LOG_WARNING("AUDIO: Could not start audio: %s", SDL_GetError());
         return false;
     }
 
     Device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
     if (!Device)
     {
-        SDL_Log("reylib: could not open an audio device: %s", SDL_GetError());
+        RL_LOG_WARNING("AUDIO: Could not open an audio device: %s", SDL_GetError());
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
         return false;
     }
 
     SDL_SetAudioDeviceGain(Device, MasterVolume);
+    LogDevice();
     return true;
 }
 
@@ -280,12 +303,17 @@ void rlShutdownAudio(void)
     for (int i = 0; i < MAX_VOICES; i++)
         DestroyPlayerStream(&Voices[i].Player);
 
-    for (Music* music = AllMusic; music; music = music->Next)
+    // Loading only adds music in front of the first one
+    SDL_LockSpinlock(&AllMusicLock);
+    Music* first = AllMusic;
+    SDL_UnlockSpinlock(&AllMusicLock);
+    for (Music* music = first; music; music = music->Next)
         DestroyPlayerStream(&music->Player);
 
     SDL_CloseAudioDevice(Device);
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
     Device = 0;
+    RL_LOG_INFO("AUDIO: Device closed successfully");
 }
 
 bool rlIsAudioReady(void)
@@ -545,8 +573,11 @@ RLMusic rlLoadMusicFromSource(const RLAudioSource* source)
     music->Player.Volume = 1;
     music->Player.Pitch = 1;
     music->Player.IsLooping = true;
+
+    SDL_LockSpinlock(&AllMusicLock);
     music->Next = AllMusic;
     AllMusic = music;
+    SDL_UnlockSpinlock(&AllMusicLock);
 
     result.Music = music;
     result.Length = (float)((double)source->FrameCount / source->SampleRate);
@@ -563,11 +594,13 @@ void rlDestroyMusic(RLMusic music)
     if (data->Player.Source.Close)
         data->Player.Source.Close(data->Player.Source.UserData);
 
+    SDL_LockSpinlock(&AllMusicLock);
     Music** link = &AllMusic;
     while (*link && *link != data)
         link = &(*link)->Next;
     if (*link)
         *link = data->Next;
+    SDL_UnlockSpinlock(&AllMusicLock);
 
     rlMemFree(data);
 }

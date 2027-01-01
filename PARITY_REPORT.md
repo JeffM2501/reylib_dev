@@ -12,7 +12,7 @@ First reviewed 2026-12-30 at commit `c831297`, against raylib **6.2** (`raylib.h
 
 ## 1. Build system
 
-`premake5.lua` builds the library, 180 examples and the tests. On Windows it downloads the official SDL 3.4.22 package, checks its SHA-256 and copies `SDL3.dll` to the folder of the programs.
+`premake5.lua` builds the library, 182 examples and the tests. On Windows it downloads the official SDL 3.4.22 package, checks its SHA-256 and copies `SDL3.dll` to the folder of the programs.
 
 | Target | Status |
 |---|---|
@@ -129,6 +129,7 @@ It differs from `raymath` in three ways. `rlMatrixMultiply(a, b)` applies `b` fi
 - **Models were compared with Blender:** a scene exported from Blender 5.3 as glTF, GLB and OBJ has every corner where Blender has it, also for mirrored objects and a bent character. About 145,000 damaged files were loaded under AddressSanitizer without an error.
 - **Animations** bend the meshes on the GPU. All bones of a frame are in one storage buffer, so a crowd in different poses is one draw call for each part. raylib needs one for every character.
 - **Animations were compared with Blender:** with every frame sampled, all corners at 6 moments are within 0.000003 units of where Blender has them. What the GPU draws is the same as when the CPU bends the mesh, except for up to 3 pixels at edges.
+- **Threads:** assets can be loaded in any thread, and threads can collect meshes and models in an `RLMeshList` that the main thread draws. raylib can only load data in threads, not textures and meshes. On the test computer, moving and recording 3000 characters took 2.9 ms in the main thread, and 1.1 ms with 8 threads. The test compares the pictures with and without lists, and loads in 4 threads while it draws.
 - **Limits of animations:** 4 bones for each vertex, and no animations that change the shape of a mesh without bones. Smooth keys that Blender exports without sampling follow the glTF curve, which is not quite the one in Blender.
 - **Not read from glTF:** cameras, lights, normal maps and other extra textures, and files with Draco or Meshopt compression.
 - **Limits in the camera:** the near and far plane belong to `RLCamera3D`, raylib has them as a global setting.
@@ -185,7 +186,7 @@ Paths are UTF-8 on every system. New loaders should open files with `rlIoOpenFil
 
 ### Examples
 
-There are 176 examples in the same categories as those of raylib: core 37, shapes 38, textures 30, text 14, models 24, shaders 25 and audio 8. They show the same features, but the code, pictures and sounds are new. Several have another name, and a few raylib examples that are almost the same became one.
+There are 178 examples in the same categories as those of raylib: core 38, shapes 38, textures 30, text 14, models 25, shaders 25 and audio 8. They show the same features, but the code, pictures and sounds are new. Several have another name, and a few raylib examples that are almost the same became one.
 
 These raylib examples have no counterpart:
 
@@ -197,7 +198,6 @@ These raylib examples have no counterpart:
 | XM and MOD music, VOX, IQM and M3D models | There is no loader. Music is WAV, MP3 and OGG, models are GLTF, GLB and OBJ. |
 | Compute shaders, deferred rendering, writing the depth in a shader, lightmaps | Shaders have one color target, and vertices one texture coordinate |
 | Reloading shaders while the program runs | Shaders are compiled before, with `tools/make_shader.py` |
-| Loading in a thread | `loading_bar` loads in small steps instead |
 | Examples for rlgl, raygui and other libraries | They are not about raylib itself |
 
 ### Reasonable to leave out

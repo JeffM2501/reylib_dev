@@ -87,7 +87,7 @@ extern "C" {            // Prevents name mangling of functions
         uint32_t IndexCount;
     }RLMesh;
 
-    // The data is not needed afterwards
+    // The data is not needed afterwards. Loading and destroying works in any thread. To draw from other threads, see reylib_mesh_lists.h.
     RL_API RLMesh rlLoadMeshFromData(RLMeshData data);
     RL_API void rlDestroyMesh(RLMesh mesh);
 

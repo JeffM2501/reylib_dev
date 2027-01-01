@@ -24,6 +24,7 @@ Features
   - Supports callback and game loop application styles
   - Prefixes to prevent conflicts
   - Modular file formats
+  - Optional extras for Dear ImGui and Nuklear
   - **Free and open source**
 
 Basic example
@@ -60,15 +61,15 @@ int main(void)
 
 Examples
 --------
-`examples` has 180 small programs. Most of them show one thing that raylib also has an example for, but they are written new for reylib.
+`examples` has 182 small programs. Most of them show one thing that raylib also has an example for, but they are written new for reylib.
 
 | Folder | Programs | What they are about |
 | --- | --- | --- |
-| `core` | 37 | The window, input, cameras, time, saving |
+| `core` | 38 | The window, input, cameras, time, saving |
 | `shapes` | 38 | Everything that is drawn without a texture |
 | `textures` | 30 | Images and textures |
 | `text` | 14 | Fonts, typing, text that fits into a box |
-| `models` | 24 | 3D, meshes, animation |
+| `models` | 25 | 3D, meshes, animation |
 | `shaders` | 25 | Custom shaders, shadows, effects for the whole picture |
 | `audio` | 8 | Sounds, music, sound that is calculated |
 | `basic`, `basic_3d`, `model_viewer`, `shaders/shaders.c` | 4 | Larger ones |
@@ -76,6 +77,12 @@ Examples
 All of them are in the Visual Studio solution and the makefiles that premake creates, in the group `examples`. The name of the program is the folder and the file, so `examples/core/input_keys.c` becomes `core_input_keys`. To build only one of them, use `make -C build core_input_keys`. To add one, put a `.c` file into one of these folders and run premake again.
 
 They need no other files, pictures and sounds are made in code. The only exceptions are two that show `resources/parrots.png`, which is copied next to the programs. Some in `text` use a font of the system. What the keys do is written in the window. `examples/examples.h` has a few helpers for them, such as buttons and random numbers, that are not part of reylib.
+
+Finding functions
+-----------------
+[docs/API.md](docs/API.md) lists every function and type with its comment. If you know raylib, [docs/RAYLIB_TO_REYLIB.md](docs/RAYLIB_TO_REYLIB.md) says what is different.
+
+AI tools should begin with [AGENTS.md](AGENTS.md). `docs/api.json` is the same list for programs, with examples for each function. After changing a header or an example, run `python tools/make_api_index.py` to update both lists.
 
 The window
 ----------
@@ -91,6 +98,10 @@ if (rlIsPhysicalKeyPressed(RLPK_F11))
 
 RLMonitor monitor = rlGetMonitor(rlGetWindowMonitor());                  // name, size, refresh rate, scale
 ```
+
+The log
+-------
+Like raylib, reylib writes to the log what it runs on when it starts: the window, the GPU and its driver, the audio device and the working directory. What goes wrong is there too, as a `WARNING`. It is the log of SDL, so `SDL_SetLogOutputFunction` sends it somewhere else, and `SDL_SetLogPriority(SDL_LOG_CATEGORY_APPLICATION, SDL_LOG_PRIORITY_WARN)` before `rlInitApp` leaves only the warnings. The environment variable `SDL_LOGGING=app=warn` does the same without a change to the program.
 
 Loading files
 --------------
@@ -209,6 +220,32 @@ rlDestroyPose(pose);
 - `rlAddModelAnimations` adds animations from another file with the same bones.
 
 Draw transparent things last, from the furthest to the nearest. `examples/basic_3d` is a small world to walk through.
+
+Threads
+-------
+Everything can be done in the main thread, but two things also work in others. reylib has no threads of its own, use those of SDL, C or C++.
+
+**Loading:** images, textures, models, meshes, fonts, shaders, waves, sounds and music can be loaded in any thread, from files or from memory, while the main thread goes on drawing. Textures, meshes and models can be destroyed in any thread too. `examples/core/loading_thread.c` shows it.
+
+**Drawing meshes and models:** a thread puts them into an `RLMeshList`, and the main thread draws the list. Each thread has its own list, so they never wait for each other, and the order is always the same.
+```c
+RLMeshList list = rlNewMeshList();                           // one for each thread
+
+// in any thread
+rlClearMeshList(list);                                       // keeps its memory for the next frame
+rlAddModelPose(list, &robot, &pose, &place, WHITE);
+rlAddMeshInstanced(list, &ball, &material, places, 10000);
+
+// in the main thread when the other one is done, between rlBeginCamera3D and rlEndCamera3D
+rlDrawMeshList(list);
+```
+The work for poses and bones then happens in the thread. Lights, shaders and blend modes are those of the main thread when it draws the list. `examples/models/threaded_crowd.c` shows it.
+
+Some rules:
+- Use something from another thread only after that thread has said that it is done, for example with `SDL_WaitThread`, a semaphore or an atomic variable.
+- Do not destroy what is in a list until the list is cleared, or was drawn for the last time.
+- Threads have to be done before `rlShutdown`.
+- Everything else belongs to the main thread: the window, input, all other drawing (also to images, and `rlNewImageText`), updating textures and meshes, destroying shaders, sounds and music, and playing them.
 
 Shapes and collision
 --------------------
@@ -389,6 +426,19 @@ rlPlayMusic(music);                                          // loops, and does 
 rlDestroyMusic(music);
 rlDestroySound(jump);
 ```
+
+Your own triangles
+------------------
+`rlDrawTriangles` draws any number of triangles in one call, with or without a texture. It is what the user interfaces below are drawn with.
+```c
+RLVertex2D corners[3] = { { { 100, 20 }, { 0.5f, 0 }, RED }, { { 20, 160 }, { 0, 1 }, GREEN }, { { 180, 160 }, { 1, 1 }, BLUE } };    // position, place in the texture, color
+uint32_t indices[3] = { 0, 1, 2 };
+rlDrawTriangles(&texture, corners, 3, indices, 3);
+```
+
+Extras
+------
+The `extras` folder has things that many games need but that are not part of the library: backends for the user interfaces [Dear ImGui](https://github.com/ocornut/imgui) and [Nuklear](https://github.com/Immediate-Mode-UI/Nuklear). Add `--imgui` or `--nuklear` to the premake command to download and build them. See [extras/README.md](extras/README.md).
 
 build and installation
 ----------------------

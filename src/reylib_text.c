@@ -6,6 +6,7 @@
 #include "reylib_core_data.h"
 
 #include "reylib_default_font.h"
+#include "reylib_log.h"
 
 #define REPLACEMENT_CODEPOINT 0xFFFD
 
@@ -79,6 +80,8 @@ static bool CreateDefaultFont(void)
     DefaultFont.LineHeight = 12;
     DefaultFont.Glyphs = glyphs;
     DefaultFont.GlyphCount = DEFAULT_FONT_COUNT;
+
+    RL_LOG_INFO("FONT: Default font loaded successfully (%d glyphs)", (int)DEFAULT_FONT_COUNT);
     return true;
 }
 

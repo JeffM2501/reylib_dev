@@ -12,7 +12,7 @@
 //  - Pitch is 1 for unchanged and 2 for twice as fast and an octave higher.
 //  - Pan goes from -1 (left) over 0 (center) to 1 (right).
 //  - To load WAV, MP3 and OGG files, see reylib_io_audio.h.
-//  - Call these from one thread only.
+//  - Call these from one thread only. Just loading waves, sounds and music works in any thread.
 
 #if defined(__cplusplus)
 extern "C" {            // Prevents name mangling of functions

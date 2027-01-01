@@ -16,6 +16,8 @@
 
 // Internal SDL_GPU layer: owns the device and the batch, for 2D and 3D.
 // Drawing only records triangles; they are sent to the GPU by rlGpuPresent.
+//
+// Everything is for the main thread, except what says that it is for any thread.
 
 typedef struct RLGpuVertex
 {
@@ -38,6 +40,9 @@ extern RLGpuState rlGpuState;
 
 bool rlGpuInit(SDL_Window* window, bool vsync, bool antialiasing);
 void rlGpuShutdown(void);
+
+// Writes to the log what the device is and how it is used
+void rlGpuLogDevice(void);
 
 // Stays on if the system can only present with vsync
 void rlGpuSetVsync(bool enabled);
@@ -135,10 +140,10 @@ typedef struct RLGpuMesh
     uint32_t BoneCount;         // How many bones it needs at least
 }RLGpuMesh;
 
-// Returns NULL on failure. The data has to be complete.
+// Returns NULL on failure. The data has to be complete. For any thread.
 RLGpuMesh* rlGpuCreateMesh(const RLMeshData* data);
 
-// Safe to call for a mesh that was drawn this frame
+// Safe to call for a mesh that was drawn this frame. For any thread.
 void rlGpuDestroyMesh(RLGpuMesh* mesh);
 
 // What was already drawn with the mesh this frame keeps its old vertices
@@ -182,6 +187,21 @@ typedef struct RLGpuBoneRange
 // Without bones, or with fewer than the mesh needs, it does not bend.
 void rlGpuDrawMesh(const RLGpuMesh* mesh, const RLMaterial* material, const RLMatrix* transforms, uint32_t count, const RLGpuBoneRange* bones);
 
+// Meshes to draw later. Any thread can use these, but only one at a time for each list. Only drawing it is for the main thread.
+typedef struct RLGpuMeshList RLGpuMeshList;
+
+// Returns NULL without memory
+RLGpuMeshList* rlGpuCreateMeshList(void);
+void rlGpuDestroyMeshList(RLGpuMeshList* list);
+void rlGpuClearMeshList(RLGpuMeshList* list);
+
+// The same as rlGpuAddBones and rlGpuDrawMesh, for a list
+RLGpuBone* rlGpuAddMeshListBones(RLGpuMeshList* list, uint32_t count, uint32_t* first);
+void rlGpuAddToMeshList(RLGpuMeshList* list, const RLGpuMesh* mesh, const RLMaterial* material, const RLMatrix* transforms, uint32_t count, const RLGpuBoneRange* bones);
+
+// Draws what is in the list as if rlGpuDrawMesh was called now. The list stays as it is.
+void rlGpuDrawMeshList(const RLGpuMeshList* list);
+
 // A texture of a custom shader, as the GPU needs it
 typedef struct RLGpuShaderTexture
 {
@@ -209,7 +229,7 @@ typedef struct RLGpuShader
     struct RLGpuShader* Next;                   // All shaders are in one list
 }RLGpuShader;
 
-// Returns NULL on failure. The values and textures in the data have to be valid.
+// Returns NULL on failure. The values and textures in the data have to be valid. For any thread.
 RLGpuShader* rlGpuCreateShader(const RLShaderData* data);
 
 // Safe to call for a shader that was used this frame
@@ -236,7 +256,7 @@ void rlGpuRenderBatch(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* target, ui
 // Renders the recorded batch to the window and starts a new one
 void rlGpuPresent(void);
 
-// Returns NULL on failure. mipmapCount gets the number of sizes it has, with the texture itself.
+// Returns NULL on failure. mipmapCount gets the number of sizes it has, with the texture itself. For any thread.
 SDL_GPUTexture* rlGpuCreateTexture(const RLImage* image, bool hasMipmaps, uint32_t* mipmapCount);
 
 // What was already drawn with the texture this frame keeps its old pixels
@@ -246,5 +266,5 @@ bool rlGpuUpdateTexture(const RLTexture* texture, const RLImage* image, uint32_t
 RLImage rlGpuReadTexture(const RLTexture* texture);
 RLImage rlGpuReadWindow(void);
 
-// Safe to call for a texture that was drawn this frame, it is released after the frame is sent
+// Safe to call for a texture that was drawn this frame, it is released after the frame is sent. For any thread.
 void rlGpuReleaseTexture(SDL_GPUTexture* texture);

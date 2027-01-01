@@ -16,6 +16,7 @@
 #include "reylib_image_editing.h"
 #include "reylib_memory.h"
 #include "reylib_meshes.h"
+#include "reylib_mesh_lists.h"
 #include "reylib_lights.h"
 #include "reylib_models.h"
 #include "reylib_animation.h"

@@ -100,6 +100,24 @@ extern "C" {            // Prevents name mangling of functions
     /// <param name="tint">A color to tint the texture with</param>
     RL_API void rlDrawTextureNinePatch(RLTexture texture, RLRectangle2F sourceRect, RLBorder border, RLRectangle2F destRect, RLColor tint);
 
+    // A corner of a triangle for rlDrawTriangles
+    typedef struct RLVertex2D
+    {
+        RLPoint2F Position;
+        RLVector2F TexCoord;        // 0, 0 is the upper left corner of the texture and 1, 1 the lower right one
+        RLColor Color;
+    }RLVertex2D;
+
+    /// <summary>
+    /// Draws any number of triangles in one call, for user interfaces, particles, bent textures and other shapes of your own
+    /// </summary>
+    /// <param name="texture">Texture to draw, or NULL for plain colors</param>
+    /// <param name="vertices">The corners. The color of each tints the texture, and blends into those of the other corners</param>
+    /// <param name="vertexCount">The number of vertices</param>
+    /// <param name="indices">Three for each triangle, in any order. They are positions in the vertices, nothing is drawn if one is too large</param>
+    /// <param name="indexCount">The number of indices, not of triangles</param>
+    RL_API void rlDrawTriangles(const RLTexture* texture, const RLVertex2D* vertices, uint32_t vertexCount, const uint32_t* indices, uint32_t indexCount);
+
     // Billboards are textures in the 3d world that turn to the camera, for trees, characters, smoke and labels.
     // They only draw between rlBeginCamera3D and rlEndCamera3D. What is fully transparent does not hide anything,
     // but where the texture is only partly transparent, billboards have to be drawn from the furthest to the nearest.

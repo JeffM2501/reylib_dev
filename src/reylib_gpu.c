@@ -1,4 +1,5 @@
 #include "reylib_gpu.h"
+#include "reylib_log.h"
 #include "reylib_image_drawing.h"
 #include "reylib_image_pixels.h"
 #include "reylib_math.h"
@@ -248,6 +249,10 @@ typedef struct RLGpuPendingRelease
     SDL_GPUBuffer* Buffer;
     RLGpuShader* Shader;
 }RLGpuPendingRelease;
+
+// Other threads can load and destroy things. This is for what they share with the main thread: the pending releases,
+// the list of shaders, the WindowSampleCount and making mipmaps. Everything else here belongs to the main thread.
+static SDL_Mutex* ResourceLock = NULL;
 
 static RLGpuPendingRelease* PendingReleases = NULL;
 static uint32_t PendingReleaseCount = 0;
@@ -598,7 +603,8 @@ bool rlGpuInit(SDL_Window* window, bool vsync, bool antialiasing)
     if (!rlGpuState.Device)
         return false;
 
-    if (!SDL_ClaimWindowForGPUDevice(rlGpuState.Device, window))
+    ResourceLock = SDL_CreateMutex();
+    if (!ResourceLock || !SDL_ClaimWindowForGPUDevice(rlGpuState.Device, window))
     {
         rlGpuShutdown();
         return false;
@@ -628,12 +634,42 @@ bool rlGpuInit(SDL_Window* window, bool vsync, bool antialiasing)
     return true;
 }
 
+// From any thread
+static void AddPendingRelease(RLGpuPendingRelease release)
+{
+    SDL_LockMutex(ResourceLock);
+    if (EnsureCapacity((void**)&PendingReleases, &PendingReleaseCapacity, PendingReleaseCount + 1, sizeof(RLGpuPendingRelease)))
+        PendingReleases[PendingReleaseCount++] = release;
+    SDL_UnlockMutex(ResourceLock);
+}
+
+static void ForgetReadTexture(const SDL_GPUTexture* texture);
+
+// A new texture can get the same address as an old one, so nothing may remember it
+static void ForgetTexture(const SDL_GPUTexture* texture)
+{
+    ForgetReadTexture(texture);
+
+    for (RLGpuShader* shader = FirstShader; shader; shader = shader->Next)
+    {
+        for (int i = 0; i < RL_MAX_SHADER_TEXTURES; i++)
+        {
+            if (shader->TextureData[i].Texture == texture)
+                shader->TextureData[i].Texture = NULL;
+        }
+    }
+}
+
 static void ReleasePending(void)
 {
+    SDL_LockMutex(ResourceLock);
     for (uint32_t i = 0; i < PendingReleaseCount; i++)
     {
         if (PendingReleases[i].Texture)
+        {
+            ForgetTexture(PendingReleases[i].Texture);
             SDL_ReleaseGPUTexture(rlGpuState.Device, PendingReleases[i].Texture);
+        }
         if (PendingReleases[i].Buffer)
             SDL_ReleaseGPUBuffer(rlGpuState.Device, PendingReleases[i].Buffer);
         if (PendingReleases[i].Shader)
@@ -644,6 +680,7 @@ static void ReleasePending(void)
     }
 
     PendingReleaseCount = 0;
+    SDL_UnlockMutex(ResourceLock);
 }
 
 static void ResetBatch(void)
@@ -743,6 +780,34 @@ static void DropDrawCalls(void)
         Batch.Passes[i].FirstCall = 0;
 }
 
+#if defined(SDL_PROP_GPU_DEVICE_NAME_STRING)
+// Not every system knows all of these
+static void LogDeviceProperty(const char* title, const char* property)
+{
+    const char* value = SDL_GetStringProperty(SDL_GetGPUDeviceProperties(rlGpuState.Device), property, NULL);
+    if (value)
+        RL_LOG_INFO("    > %s %s", title, value);
+}
+#endif
+
+void rlGpuLogDevice(void)
+{
+    RL_LOG_INFO("GPU: Device initialized successfully");
+    RL_LOG_INFO("    > Backend:        SDL_GPU | %s", SDL_GetGPUDeviceDriver(rlGpuState.Device));
+#if defined(SDL_PROP_GPU_DEVICE_NAME_STRING)
+    LogDeviceProperty("Renderer:      ", SDL_PROP_GPU_DEVICE_NAME_STRING);
+    LogDeviceProperty("Driver:        ", SDL_PROP_GPU_DEVICE_DRIVER_NAME_STRING);
+    LogDeviceProperty("Driver version:", SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING);
+#endif
+    RL_LOG_INFO("    > VSync:          %s", HasVsync ? "on" : "off");
+
+    // The values of the enum are powers of 2
+    if (WindowSampleCount == SDL_GPU_SAMPLECOUNT_1)
+        RL_LOG_INFO("    > Antialiasing:   off");
+    else
+        RL_LOG_INFO("    > Antialiasing:   MSAA x%d", 1 << WindowSampleCount);
+}
+
 void rlGpuShutdown(void)
 {
     rlGpuSetImage(NULL);
@@ -820,6 +885,9 @@ void rlGpuShutdown(void)
     IsDepthKept = false;
     PendingReleases = NULL;
     PendingReleaseCapacity = 0;
+
+    SDL_DestroyMutex(ResourceLock);
+    ResourceLock = NULL;
 }
 
 static RLGpuPass* AddPass(const RLGpuTarget* target)
@@ -942,7 +1010,7 @@ static SDL_GPUTexture* CreateDepthTexture(uint32_t width, uint32_t height, SDL_G
 
     SDL_GPUTexture* texture = SDL_CreateGPUTexture(rlGpuState.Device, &info);
     if (!texture)
-        SDL_Log("reylib: near things in 3D will not hide far ones: %s", SDL_GetError());
+        RL_LOG_WARNING("GPU: Near things in 3D will not hide far ones: %s", SDL_GetError());
 
     SDL_DestroyProperties(info.props);
     return texture;
@@ -1408,6 +1476,27 @@ RLGpuBone* rlGpuAddBones(uint32_t count, uint32_t* first)
     return Batch.Bones + *first;
 }
 
+static SDL_GPUCullMode GetCullMode(const RLMaterial* material, const RLMatrix* matrix)
+{
+    // A transform that mirrors shows the triangles from their other side
+    return material->IsTwoSided ? SDL_GPU_CULLMODE_NONE : IsMirrored(matrix) ? SDL_GPU_CULLMODE_FRONT : SDL_GPU_CULLMODE_BACK;
+}
+
+static RLGpuInstance MakeInstance(const RLMatrix* matrix, const RLMaterial* material, uint32_t firstBone)
+{
+    RLGpuInstance instance;
+    for (int row = 0; row < 3; row++)
+    {
+        for (int column = 0; column < 4; column++)
+            instance.Rows[row][column] = matrix->M[column * 4 + row];
+    }
+    instance.Color = material->Color;
+    instance.Emission = material->Emission;
+    instance.Emission.A = (uint8_t)(SDL_clamp(material->Shininess, 0.0f, 1.0f) * 255 + 0.5f);
+    instance.FirstBone = firstBone;
+    return instance;
+}
+
 void rlGpuDrawMesh(const RLGpuMesh* mesh, const RLMaterial* material, const RLMatrix* transforms, uint32_t count, const RLGpuBoneRange* bones)
 {
     if (!rlGpuState.Device || !State.HasView || CurrentImage.Pixels)
@@ -1420,24 +1509,159 @@ void rlGpuDrawMesh(const RLGpuMesh* mesh, const RLMaterial* material, const RLMa
     for (uint32_t i = 0; i < count; i++)
     {
         RLMatrix matrix = State.HasTransform ? rlMatrixMultiply(&State.Transform, &transforms[i]) : transforms[i];
-
-        // A transform that mirrors shows the triangles from their other side
-        SDL_GPUCullMode cull = material->IsTwoSided ? SDL_GPU_CULLMODE_NONE : IsMirrored(&matrix) ? SDL_GPU_CULLMODE_FRONT : SDL_GPU_CULLMODE_BACK;
-        RLGpuDrawCall* call = GetDrawCall(&material->Texture, cull, mesh, hasBones);
+        RLGpuDrawCall* call = GetDrawCall(&material->Texture, GetCullMode(material, &matrix), mesh, hasBones);
         if (!call)
             return;
 
-        RLGpuInstance* instance = &Batch.Instances[Batch.InstanceCount++];
-        for (int row = 0; row < 3; row++)
-        {
-            for (int column = 0; column < 4; column++)
-                instance->Rows[row][column] = matrix.M[column * 4 + row];
-        }
-        instance->Color = material->Color;
-        instance->Emission = material->Emission;
-        instance->Emission.A = (uint8_t)(SDL_clamp(material->Shininess, 0.0f, 1.0f) * 255 + 0.5f);
-        instance->FirstBone = hasBones ? bones->First + i * bones->Stride : 0;
+        Batch.Instances[Batch.InstanceCount++] = MakeInstance(&matrix, material, hasBones ? bones->First + i * bones->Stride : 0);
         call->InstanceCount++;
+    }
+}
+
+// Neighbouring instances that can be in the same draw call
+typedef struct RLGpuMeshListItem
+{
+    RLGpuMesh Mesh;             // A copy
+    RLTexture Texture;
+    SDL_GPUCullMode Cull;
+    bool HasBones;
+    uint32_t FirstInstance;
+    uint32_t InstanceCount;
+}RLGpuMeshListItem;
+
+// Nothing in here is shared, so every thread can fill its own without a lock
+struct RLGpuMeshList
+{
+    RLGpuMeshListItem* Items;
+    uint32_t ItemCount;
+    uint32_t ItemCapacity;
+
+    RLGpuInstance* Instances;
+    uint32_t InstanceCount;
+    uint32_t InstanceCapacity;
+
+    RLGpuBone* Bones;           // The instances have their positions in here
+    uint32_t BoneCount;
+    uint32_t BoneCapacity;
+};
+
+RLGpuMeshList* rlGpuCreateMeshList(void)
+{
+    return (RLGpuMeshList*)SDL_calloc(1, sizeof(RLGpuMeshList));
+}
+
+void rlGpuDestroyMeshList(RLGpuMeshList* list)
+{
+    if (!list)
+        return;
+
+    SDL_free(list->Items);
+    SDL_free(list->Instances);
+    SDL_free(list->Bones);
+    SDL_free(list);
+}
+
+void rlGpuClearMeshList(RLGpuMeshList* list)
+{
+    list->ItemCount = 0;
+    list->InstanceCount = 0;
+    list->BoneCount = 0;
+}
+
+// They have to fit in one buffer, also when that grows
+static bool EnsureInstances(RLGpuInstance** instances, uint32_t* capacity, uint32_t used, uint32_t count)
+{
+    uint64_t needed = (uint64_t)used + count;
+    return needed <= UINT32_MAX / 2 / sizeof(RLGpuInstance) && EnsureCapacity((void**)instances, capacity, (uint32_t)needed, sizeof(RLGpuInstance));
+}
+
+RLGpuBone* rlGpuAddMeshListBones(RLGpuMeshList* list, uint32_t count, uint32_t* first)
+{
+    uint64_t needed = (uint64_t)list->BoneCount + count;
+    if (needed > UINT32_MAX / 2 / sizeof(RLGpuBone) || !EnsureCapacity((void**)&list->Bones, &list->BoneCapacity, (uint32_t)needed, sizeof(RLGpuBone)))
+        return NULL;
+
+    *first = list->BoneCount;
+    list->BoneCount += count;
+    return list->Bones + *first;
+}
+
+void rlGpuAddToMeshList(RLGpuMeshList* list, const RLGpuMesh* mesh, const RLMaterial* material, const RLMatrix* transforms, uint32_t count, const RLGpuBoneRange* bones)
+{
+    if (!EnsureInstances(&list->Instances, &list->InstanceCapacity, list->InstanceCount, count))
+        return;
+
+    bool hasBones = bones && mesh->Bones && mesh->BoneCount <= bones->Count;
+    const RLTexture* texture = &material->Texture;
+    for (uint32_t i = 0; i < count; i++)
+    {
+        SDL_GPUCullMode cull = GetCullMode(material, &transforms[i]);
+        RLGpuMeshListItem* item = list->ItemCount > 0 ? &list->Items[list->ItemCount - 1] : NULL;
+        if (!item || item->Mesh.Vertices != mesh->Vertices || item->HasBones != hasBones || item->Cull != cull
+            || item->Texture.Texture != texture->Texture || item->Texture.Filter != texture->Filter || item->Texture.Wrap != texture->Wrap)
+        {
+            if (!EnsureCapacity((void**)&list->Items, &list->ItemCapacity, list->ItemCount + 1, sizeof(RLGpuMeshListItem)))
+                return;
+            item = &list->Items[list->ItemCount++];
+            *item = (RLGpuMeshListItem){ *mesh, *texture, cull, hasBones, list->InstanceCount, 0 };
+        }
+
+        list->Instances[list->InstanceCount++] = MakeInstance(&transforms[i], material, hasBones ? bones->First + i * bones->Stride : 0);
+        item->InstanceCount++;
+    }
+}
+
+// The transform comes after what the instance already has
+static void TransformInstance(RLGpuInstance* instance, const RLMatrix* transform)
+{
+    const RLGpuInstance old = *instance;
+    const float* m = transform->M;
+    for (int row = 0; row < 3; row++)
+    {
+        for (int column = 0; column < 4; column++)
+            instance->Rows[row][column] = m[row] * old.Rows[0][column] + m[4 + row] * old.Rows[1][column] + m[8 + row] * old.Rows[2][column];
+        instance->Rows[row][3] += m[12 + row];
+    }
+}
+
+void rlGpuDrawMeshList(const RLGpuMeshList* list)
+{
+    if (!rlGpuState.Device || !State.HasView || CurrentImage.Pixels || list->InstanceCount == 0)
+        return;
+
+    if (!EnsureInstances(&Batch.Instances, &Batch.InstanceCapacity, Batch.InstanceCount, list->InstanceCount))
+        return;
+
+    uint32_t firstBone = 0;
+    if (list->BoneCount > 0)
+    {
+        RLGpuBone* bones = rlGpuAddBones(list->BoneCount, &firstBone);
+        if (!bones)
+            return;
+        SDL_memcpy(bones, list->Bones, list->BoneCount * sizeof(RLGpuBone));
+    }
+
+    bool isMirrored = State.HasTransform && IsMirrored(&State.Transform);
+    for (uint32_t i = 0; i < list->ItemCount; i++)
+    {
+        const RLGpuMeshListItem* item = &list->Items[i];
+        SDL_GPUCullMode cull = item->Cull;
+        if (isMirrored && cull != SDL_GPU_CULLMODE_NONE)
+            cull = cull == SDL_GPU_CULLMODE_BACK ? SDL_GPU_CULLMODE_FRONT : SDL_GPU_CULLMODE_BACK;
+
+        RLGpuDrawCall* call = GetDrawCall(&item->Texture, cull, &item->Mesh, item->HasBones);
+        if (!call)
+            continue;
+
+        RLGpuInstance* instances = Batch.Instances + Batch.InstanceCount;
+        SDL_memcpy(instances, list->Instances + item->FirstInstance, item->InstanceCount * sizeof(RLGpuInstance));
+        for (uint32_t k = 0; State.HasTransform && k < item->InstanceCount; k++)
+            TransformInstance(&instances[k], &State.Transform);
+        for (uint32_t k = 0; item->HasBones && k < item->InstanceCount; k++)
+            instances[k].FirstBone += firstBone;
+
+        Batch.InstanceCount += item->InstanceCount;
+        call->InstanceCount += item->InstanceCount;
     }
 }
 
@@ -1633,9 +1857,11 @@ static bool EnsureDepthTexture(uint32_t width, uint32_t height)
 // Goes on without antialiasing of the window, for example if there is not enough memory for it
 static void DisableAntialiasing(void)
 {
-    SDL_Log("reylib: antialiasing is turned off: %s", SDL_GetError());
+    RL_LOG_WARNING("GPU: Antialiasing is turned off: %s", SDL_GetError());
 
+    SDL_LockMutex(ResourceLock);
     WindowSampleCount = SDL_GPU_SAMPLECOUNT_1;
+    SDL_UnlockMutex(ResourceLock);
 }
 
 // Returns false if there is nothing left to draw in
@@ -1875,7 +2101,7 @@ void rlGpuPresent(void)
         SDL_GPUTexture* swapchain = NULL;
         uint32_t pixelWidth = 0, pixelHeight = 0;
         if (!AcquireSwapchain(commands, &swapchain, &pixelWidth, &pixelHeight))
-            SDL_Log("reylib: could not get the window to draw to: %s", SDL_GetError());
+            RL_LOG_WARNING("GPU: Could not get the window to draw to: %s", SDL_GetError());
 
         // Render targets are drawn even without a window to show them in
         int width = 0, height = 0;
@@ -2021,8 +2247,13 @@ static bool UploadPixels(SDL_GPUTexture* texture, const RLImage* image, uint32_t
             SDL_UploadToGPUTexture(copyPass, &source, &destination, false);
             SDL_EndGPUCopyPass(copyPass);
 
+            // With Direct3D, SDL keeps what it needs for this in a list that it does not lock
             if (hasMipmaps)
+            {
+                SDL_LockMutex(ResourceLock);
                 SDL_GenerateMipmapsForGPUTexture(commands, texture);
+                SDL_UnlockMutex(ResourceLock);
+            }
 
             uploaded = SDL_SubmitGPUCommandBuffer(commands);
         }
@@ -2286,28 +2517,21 @@ void rlGpuReleaseTexture(SDL_GPUTexture* texture)
     if (!rlGpuState.Device || !texture)
         return;
 
-    ForgetReadTexture(texture);
-
-    for (RLGpuShader* shader = FirstShader; shader; shader = shader->Next)
+    // Only the main thread can do this right away, for other threads it happens when the texture is released
+    if (SDL_IsMainThread())
     {
-        for (int i = 0; i < RL_MAX_SHADER_TEXTURES; i++)
-        {
-            if (shader->TextureData[i].Texture == texture)
-                shader->TextureData[i].Texture = NULL;
-        }
+        SDL_LockMutex(ResourceLock);
+        ForgetTexture(texture);
+        SDL_UnlockMutex(ResourceLock);
     }
 
-    if (EnsureCapacity((void**)&PendingReleases, &PendingReleaseCapacity, PendingReleaseCount + 1, sizeof(RLGpuPendingRelease)))
-        PendingReleases[PendingReleaseCount++] = (RLGpuPendingRelease){ texture, NULL, NULL };
+    AddPendingRelease((RLGpuPendingRelease){ texture, NULL, NULL });
 }
 
 static void ReleaseBuffer(SDL_GPUBuffer* buffer)
 {
-    if (!buffer)
-        return;
-
-    if (EnsureCapacity((void**)&PendingReleases, &PendingReleaseCapacity, PendingReleaseCount + 1, sizeof(RLGpuPendingRelease)))
-        PendingReleases[PendingReleaseCount++] = (RLGpuPendingRelease){ NULL, buffer, NULL };
+    if (buffer)
+        AddPendingRelease((RLGpuPendingRelease){ NULL, buffer, NULL });
 }
 
 static bool UploadToBuffer(SDL_GPUBuffer* buffer, const void* data, uint32_t size, uint32_t offset)
@@ -2449,7 +2673,10 @@ static bool CreateShaderStages(RLGpuShader* shader, const RLShaderData* data)
     }
 
     // Direct3D only looks at the code now. It is better to know here than when something is drawn.
-    return GetPipeline(shader, RLBM_ALPHA, WindowSampleCount, DEPTH_NONE, SDL_GPU_CULLMODE_NONE, true, false, DRAW_BATCH) != NULL;
+    SDL_LockMutex(ResourceLock);
+    SDL_GPUSampleCount sampleCount = WindowSampleCount;
+    SDL_UnlockMutex(ResourceLock);
+    return GetPipeline(shader, RLBM_ALPHA, sampleCount, DEPTH_NONE, SDL_GPU_CULLMODE_NONE, true, false, DRAW_BATCH) != NULL;
 }
 
 RLGpuShader* rlGpuCreateShader(const RLShaderData* data)
@@ -2479,14 +2706,16 @@ RLGpuShader* rlGpuCreateShader(const RLShaderData* data)
 
     if (!CreateShaderStages(shader, data))
     {
-        SDL_Log("reylib: could not create a shader: %s", SDL_GetError());
+        RL_LOG_WARNING("SHADER: Could not create a shader: %s", SDL_GetError());
         ReleaseShaderStages(shader);
         FreeShader(shader);
         return NULL;
     }
 
+    SDL_LockMutex(ResourceLock);
     shader->Next = FirstShader;
     FirstShader = shader;
+    SDL_UnlockMutex(ResourceLock);
     return shader;
 }
 
@@ -2495,11 +2724,13 @@ void rlGpuDestroyShader(RLGpuShader* shader)
     if (!shader)
         return;
 
+    SDL_LockMutex(ResourceLock);
     RLGpuShader** link = &FirstShader;
     while (*link && *link != shader)
         link = &(*link)->Next;
     if (*link)
         *link = shader->Next;
+    SDL_UnlockMutex(ResourceLock);
 
     if (State.Shader == shader)
         State.Shader = NULL;
@@ -2511,8 +2742,8 @@ void rlGpuDestroyShader(RLGpuShader* shader)
     // After rlShutdown there is nothing left to wait for
     if (!shader->Stages[RLSS_PIXEL])
         FreeShader(shader);
-    else if (EnsureCapacity((void**)&PendingReleases, &PendingReleaseCapacity, PendingReleaseCount + 1, sizeof(RLGpuPendingRelease)))
-        PendingReleases[PendingReleaseCount++] = (RLGpuPendingRelease){ NULL, NULL, shader };
+    else
+        AddPendingRelease((RLGpuPendingRelease){ NULL, NULL, shader });
 }
 
 void rlGpuSetShaderTexture(RLGpuShader* shader, uint32_t number, const RLTexture* texture)

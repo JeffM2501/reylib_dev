@@ -1,6 +1,7 @@
 #include "reylib.h"
 #include "reylib_core_data.h"
 #include "reylib_gpu.h"
+#include "reylib_log.h"
 #include "platforms/reylib_platform.h"
 
 RLCoreData rlCoreData;
@@ -14,6 +15,14 @@ void rlSdlUpdateKeyboardFrame(void);
 static Uint64 TargetFrameTime = 0;
 static Uint64 NextFrameTime = 0;
 
+static void LogStart(void)
+{
+    int version = SDL_GetVersion();
+
+    RL_LOG_INFO("Initializing reylib");
+    RL_LOG_INFO("Platform backend: %s (SDL %d.%d.%d)", SDL_GetPlatform(), SDL_VERSIONNUM_MAJOR(version), SDL_VERSIONNUM_MINOR(version), SDL_VERSIONNUM_MICRO(version));
+}
+
 static void rlInitCoreData(void)
 {
     rlCoreData.WantClose = false;
@@ -21,6 +30,7 @@ static void rlInitCoreData(void)
 
 bool rlInitApp(uint32_t width, uint32_t height, const char* name, uint32_t flags, RLFrameCallback updateCallback, RLFrameCallback renderCallback, RLFrameCallback initCallback, RLFrameCallback shutdownCallback)
 {
+    LogStart();
     rlInitCoreData();
 
     // SDL's clock may have started again since the last app
@@ -38,7 +48,7 @@ bool rlInitApp(uint32_t width, uint32_t height, const char* name, uint32_t flags
 
     if (!SDL_Init(SDL_INIT_VIDEO))
     {
-        SDL_Log("reylib: could not start SDL: %s", SDL_GetError());
+        RL_LOG_WARNING("SYSTEM: Could not start SDL: %s", SDL_GetError());
         rlCoreData.WantClose = true;
         return false;
     }
@@ -71,7 +81,10 @@ void rlShutdown(void)
     rlGpuShutdown();
 
     if (rlPlatformWindowState.GameWindow)
+    {
         SDL_DestroyWindow(rlPlatformWindowState.GameWindow);
+        RL_LOG_INFO("Window closed successfully");
+    }
 
     rlSetEventWaiting(false);
     SDL_zero(rlPlatformWindowState);
@@ -97,7 +110,13 @@ static void ClearEndOfFrameData(void)
 
 void rlSetTargetFPS(uint32_t fps)
 {
-    TargetFrameTime = fps > 0 ? SDL_NS_PER_SECOND / fps : 0;
+    Uint64 frameTime = fps > 0 ? SDL_NS_PER_SECOND / fps : 0;
+
+    // Some apps set it in every frame
+    if (frameTime != TargetFrameTime && frameTime > 0)
+        RL_LOG_INFO("TIMER: Target time per frame: %.3f milliseconds", frameTime / 1000000.0);
+
+    TargetFrameTime = frameTime;
     NextFrameTime = 0;
 }
 
@@ -145,6 +164,12 @@ void rlEndFrame(void)
     // do end frame work (like waiting)
 
     rlUpdateFrameTime();
+}
+
+void rlSetEventCallback(RLEventCallback callback, void* userData)
+{
+    rlPlatformWindowState.EventCallback = callback;
+    rlPlatformWindowState.EventUserData = userData;
 }
 
 void rlUpdateFrameTime(void)

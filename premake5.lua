@@ -2,6 +2,8 @@
 --
 --   premake5 vs2022    build/reylib.sln
 --   premake5 gmake2    build/Makefile
+--
+-- Add --imgui or --nuklear to also get these extras, see extras/README.md
 
 local SDL_VERSION = "3.4.22"
 local SDL_SHA256 = "8e2abf2c6a0d91593b1cc9af6da5368f916da7fc8defae1bb1921247ba30954b"
@@ -17,6 +19,16 @@ newoption {
 newoption {
     trigger = "shared",
     description = "Build reylib as a shared library"
+}
+
+newoption {
+    trigger = "imgui",
+    description = "Also build the extra for Dear ImGui. Downloads it the first time"
+}
+
+newoption {
+    trigger = "nuklear",
+    description = "Also build the extra for Nuklear. Downloads it the first time"
 }
 
 local generating = _ACTION ~= nil and _ACTION ~= "clean" and not _OPTIONS["help"]
@@ -114,6 +126,69 @@ local function copy_sdl()
             postbuildcommands { '{COPYFILE} "' .. sdlDir .. '/lib/arm64/SDL3.dll" "%{cfg.targetdir}"' }
         filter {}
     end
+end
+
+-- The libraries for the extras are not part of reylib. They are only downloaded when the option with their name is used.
+-- The addresses have the commit in them, so that they always give the same files.
+local EXTRA_LIBRARIES =
+{
+    imgui =
+    {
+        folder = "external/imgui-1.93.1-docking",
+        check = "imgui.h",
+        url = "https://github.com/ocornut/imgui/archive/144727fad6ded3055d388dadc4072c9c25ee1891.zip",
+        zipFolder = "external/imgui-144727fad6ded3055d388dadc4072c9c25ee1891"
+    },
+    nuklear =
+    {
+        folder = "external/nuklear-4.13.4",
+        check = "nuklear.h",
+        url = "https://raw.githubusercontent.com/Immediate-Mode-UI/Nuklear/f101764f7a2ec99e0db7895d148069eda96cce2b/nuklear.h"
+    }
+}
+
+-- Returns the folder of the library, or nil if this extra is not wanted
+local function find_extra_library(name)
+    if not _OPTIONS[name] then
+        return nil
+    end
+
+    local library = EXTRA_LIBRARIES[name]
+    local dir = path.getabsolute(library.folder)
+    if os.isfile(dir .. "/" .. library.check) then
+        return dir
+    end
+    if not generating then
+        return nil
+    end
+
+    local function fail(message)
+        local goal = library.zipFolder and "extract it, and rename its folder to " or "put it into "
+        error(message .. "\nDownload " .. library.url .. "\n" .. goal .. library.folder, 0)
+    end
+
+    -- Only gets its real name when it is complete
+    local download = path.getabsolute("external/" .. name .. "-download")
+    print("Downloading " .. library.url)
+    local result, code = http.download(library.url, download, {})
+    if result ~= "OK" then
+        os.remove(download)
+        fail("Could not download " .. name .. ": " .. tostring(result) .. " (" .. tostring(code) .. ")")
+    end
+
+    if library.zipFolder then
+        zip.extract(download, path.getabsolute("external"))
+        os.remove(download)
+        os.rename(path.getabsolute(library.zipFolder), dir)
+    else
+        os.mkdir(dir)
+        os.rename(download, dir .. "/" .. library.check)
+    end
+
+    if not os.isfile(dir .. "/" .. library.check) then
+        fail("Could not unpack " .. name)
+    end
+    return dir
 end
 
 -- Everything a program that uses reylib needs
@@ -253,11 +328,56 @@ for _, category in ipairs { "core", "shapes", "textures", "text", "models", "sha
                 filter {}
 
                 includedirs { "examples" }
+                if io.readfile(source):find('#include "SDL3/', 1, true) then
+                    include_sdl()   -- For its threads
+                end
                 reylib_program()
                 debugdir "%{cfg.targetdir}"
                 dependson { "basic_window" }    -- It copies the resources
         end
     end
+end
+
+-- A library of its own, called for example reylib_imgui, that programs link to besides reylib
+local function reylib_extra(name, libraryDir)
+    project("reylib_" .. name)
+        kind "StaticLib"
+        files { "extras/" .. name .. "/*.h", "extras/" .. name .. "/*.c", "extras/" .. name .. "/*.cpp" }
+        includedirs { "include", "extras/" .. name, libraryDir }
+
+        if _OPTIONS["shared"] then
+            defines { "REYLIB_USE_SHARED" }
+        end
+end
+
+-- The example of an extra, called for example imgui_example
+local function reylib_extra_example(name, libraryDir)
+    project(name .. "_example")
+        files { "extras/" .. name .. "/example/*" }
+        includedirs { "extras/" .. name, libraryDir }
+        links { "reylib_" .. name }     -- Has to come before reylib, for linkers on Linux
+        reylib_program()
+        debugdir "%{cfg.targetdir}"
+end
+
+group "extras"
+
+local imguiDir = find_extra_library("imgui")
+if imguiDir then
+    reylib_extra("imgui", imguiDir)
+        language "C++"
+        files { imguiDir .. "/*.h", imguiDir .. "/*.cpp" }
+    reylib_extra_example("imgui", imguiDir)
+        language "C++"
+end
+
+local nuklearDir = find_extra_library("nuklear")
+if nuklearDir then
+    reylib_extra("nuklear", nuklearDir)
+        language "C"
+        files { nuklearDir .. "/nuklear.h" }
+    reylib_extra_example("nuklear", nuklearDir)
+        language "C"
 end
 
 group "tests"

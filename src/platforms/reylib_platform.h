@@ -42,6 +42,10 @@ typedef struct RLPlaformWindowState
 
     // rlEndFrame waits for an event
     bool IsEventWaiting;
+
+    // Gets every event after reylib, NULL without one
+    RLEventCallback EventCallback;
+    void* EventUserData;
 }RLPlaformWindowState;
 extern RLPlaformWindowState rlPlatformWindowState;
 

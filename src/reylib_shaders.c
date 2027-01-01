@@ -2,6 +2,7 @@
 
 #include "reylib_gpu.h"
 #include "reylib_memory.h"
+#include "reylib_log.h"
 
 // Arrays have every element at a multiple of this
 #define ARRAY_ALIGNMENT 16
@@ -66,7 +67,7 @@ RLShader rlLoadShaderFromData(const RLShaderData* data)
     {
         // Data that failed to load has the version 0, and was already reported
         if (data->Version != 0)
-            SDL_Log("reylib: a shader was made for another version of reylib, compile it again");
+            RL_LOG_WARNING("SHADER: A shader was made for another version of reylib, compile it again");
         return shader;
     }
 

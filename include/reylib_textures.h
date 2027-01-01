@@ -36,7 +36,7 @@ extern "C" {            // Prevents name mangling of functions
         const RLImage* Image;       // Normally NULL, see rlMakeImageTexture
     }RLTexture;
 
-    // To load textures from files, see reylib_io_image.h
+    // To load textures from files, see reylib_io_image.h. Loading and destroying them works in any thread, everything else only in the main one.
     RL_API RLTexture rlLoadTextureFromImage(RLImage image);
 
     // Also stores smaller versions of the texture. They keep it from flickering when it is drawn much smaller,

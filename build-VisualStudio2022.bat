@@ -5,7 +5,7 @@ cd /d "%~dp0"
 set PREMAKE=premake5
 if exist premake5.exe set PREMAKE=.\premake5.exe
 
-%PREMAKE% vs2022 || goto failed
+%PREMAKE% vs2022 %* || goto failed
 echo.
 echo Open build\reylib.sln
 exit /b 0

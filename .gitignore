@@ -156,3 +156,7 @@ SDL3
 /build/
 /bin/
 /external/SDL3-*
+
+# downloaded by premake5 for the extras
+/external/imgui-*
+/external/nuklear-*

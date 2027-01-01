@@ -1,10 +1,9 @@
 #include "reylib.h"
 #include "reylib_core_data.h"
 #include "reylib_gpu.h"
+#include "reylib_log.h"
 
 #include "platforms/reylib_platform.h"
-
-#include <stdio.h>
 
 void rlSdlProcessKeyEvents(SDL_Event* event);
 
@@ -49,13 +48,39 @@ void rlSdlUpdateWindowBounds(void)
     }
 }
 
+static void LogDisplay(void)
+{
+    SDL_Window* window = rlPlatformWindowState.GameWindow;
+    bool isHighDpi = rlPlatformConfig.Flags & RLWF_HIGHDPI;
+
+    RL_LOG_INFO("DISPLAY: Window initialized successfully%s", isHighDpi ? " (HighDPI)" : "");
+
+    const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+    if (mode)
+        RL_LOG_INFO("    > Display size: %d x %d", mode->w, mode->h);
+
+    int width = 0, height = 0;
+    if (SDL_GetWindowSize(window, &width, &height))
+        RL_LOG_INFO("    > Screen size:  %d x %d", width, height);
+    if (SDL_GetWindowSizeInPixels(window, &width, &height))
+        RL_LOG_INFO("    > Render size:  %d x %d", width, height);
+}
+
+static void LogWorkingDirectory(void)
+{
+    char* directory = SDL_GetCurrentDirectory();
+    if (directory)
+        RL_LOG_INFO("SYSTEM: Working Directory: %s", directory);
+    SDL_free(directory);
+}
+
 SDL_AppResult rlSdlInit(void** appstate, int argc, char* argv[])
 {
     rlPlatformWindowState.GameWindow = SDL_CreateWindow(rlPlatformConfig.WindowName, rlPlatformConfig.Width, rlPlatformConfig.Height, GetSdlWindowFlags(rlPlatformConfig.Flags));
 
     if (!rlPlatformWindowState.GameWindow)
     {
-        SDL_Log("reylib: could not create the window: %s", SDL_GetError());
+        RL_LOG_WARNING("DISPLAY: Could not create the window: %s", SDL_GetError());
         return SDL_APP_FAILURE;
     }
 
@@ -63,13 +88,14 @@ SDL_AppResult rlSdlInit(void** appstate, int argc, char* argv[])
     bool antialiasing = !(rlPlatformConfig.Flags & RLWF_NO_ANTIALIASING);
     if (!rlGpuInit(rlPlatformWindowState.GameWindow, vsync, antialiasing))
     {
-        SDL_Log("reylib: could not start SDL_GPU: %s", SDL_GetError());
+        RL_LOG_WARNING("GPU: Could not start SDL_GPU: %s", SDL_GetError());
         return SDL_APP_FAILURE;
     }
 
-    printf("GPU driver = %s\n", SDL_GetGPUDeviceDriver(rlGpuState.Device));
-
     rlSdlUpdateWindowBounds();
+    LogDisplay();
+    rlGpuLogDevice();
+    LogWorkingDirectory();
 
     SDL_GetMouseState(&rlPlatformMouseState.Position.X, &rlPlatformMouseState.Position.Y);
 
@@ -153,6 +179,9 @@ SDL_AppResult rlSdlEvent(void* appstate, SDL_Event* event)
     default:
         break;
     }
+
+    if (rlPlatformWindowState.EventCallback)
+        rlPlatformWindowState.EventCallback(event, rlPlatformWindowState.EventUserData);
 
     return SDL_APP_CONTINUE;
 }

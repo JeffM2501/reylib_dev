@@ -5,7 +5,7 @@ cd /d "%~dp0"
 set PREMAKE=premake5
 if exist premake5.exe set PREMAKE=.\premake5.exe
 
-%PREMAKE% gmake2 || goto failed
+%PREMAKE% gmake2 %* || goto failed
 make -C build SHELL=CMD config=debug_x64 || goto failed
 exit /b 0
 

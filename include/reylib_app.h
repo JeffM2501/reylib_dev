@@ -25,6 +25,11 @@ extern "C" {            // Prevents name mangling of functions
     // Return true to exit the app
     typedef bool(*RLFrameCallback)(void);
 
+    union SDL_Event;
+
+    // Include SDL3/SDL.h to read the event
+    typedef void(*RLEventCallback)(const union SDL_Event* event, void* userData);
+
     // Both return false if the app could not start. rlWantExit is then already true, so a game loop will not run.
     // With a render callback, rlInitApp runs the whole app and only returns after it has closed.
     RL_API bool rlInitApp(uint32_t width, uint32_t height, const char* name, uint32_t flags, RLFrameCallback updateCallback, RLFrameCallback renderCallback, RLFrameCallback initCallback, RLFrameCallback shutdownCallback);
@@ -36,6 +41,11 @@ extern "C" {            // Prevents name mangling of functions
     RL_API void rlEndFrame(void);
 
     RL_API bool rlWantExit(void);
+
+    // Called for every SDL event, also those that reylib does not use, for libraries and apps that need more than the input functions.
+    // reylib has already handled the event then, and the event is only valid during the call.
+    // Can be set before rlInitApp, NULL turns it off. rlShutdown also does.
+    RL_API void rlSetEventCallback(RLEventCallback callback, void* userData);
 
     // Both are in seconds
     RL_API double rlGetTime(void);

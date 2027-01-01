@@ -205,6 +205,55 @@ static void TestKeyboard()
     Check(rlIsKeyModifierDown(RLKey_MOD_NONE), "no modifiers");
 }
 
+struct EventLog
+{
+    int KeyCount;
+    int UserCount;
+    bool WasKeyDown;
+};
+
+static void OnEvent(const SDL_Event* event, void* userData)
+{
+    EventLog* log = (EventLog*)userData;
+
+    if (event->type == SDL_EVENT_KEY_DOWN && event->key.scancode == SDL_SCANCODE_F8)
+    {
+        log->KeyCount++;
+        log->WasKeyDown = rlIsPhysicalKeyDown(RLPK_F8);
+    }
+    else if (event->type == SDL_EVENT_USER && event->user.code == 42)
+    {
+        log->UserCount++;
+    }
+}
+
+static void PushUserEvent()
+{
+    SDL_Event event = {};
+    event.type = SDL_EVENT_USER;
+    event.user.code = 42;
+    SDL_PushEvent(&event);
+}
+
+// main sets the callback before it starts the app
+static void TestEventCallback(EventLog& log)
+{
+    log = EventLog{};
+    PushKey(SDL_SCANCODE_F8, true);
+    PushUserEvent();
+    PushUserEvent();
+    rlEndFrame();
+    Check(log.KeyCount == 1 && log.UserCount == 2, "the event callback set before rlInitApp gets every event once");
+    Check(log.WasKeyDown, "reylib handles an event before the event callback");
+
+    rlSetEventCallback(nullptr, nullptr);
+    PushKey(SDL_SCANCODE_F8, false);
+    PushUserEvent();
+    rlEndFrame();
+    Check(log.UserCount == 2 && rlIsPhysicalKeyReleased(RLPK_F8), "turning the event callback off");
+    rlEndFrame();
+}
+
 static void PushMouseButton(Uint8 button, bool down)
 {
     SDL_Event event = {};
@@ -1184,6 +1233,47 @@ static void TestNinePatch()
     rlDestroyImage(screen);
     rlDestroyTexture(texture);
     rlEndFrame();
+}
+
+static void TestTriangles()
+{
+    // Red on the left, blue on the right
+    RLImage image = rlNewImage(2, 1, false, RED);
+    rlSetImagePixel(image, 1, 0, BLUE);
+    RLTexture texture = rlLoadTextureFromImage(image);
+    texture.Filter = RLTF_NEAREST;
+    rlDestroyImage(image);
+
+    // The first one is not used, and would cover everything
+    const RLVertex2D vertices[] =
+    {
+        { { -1000, -1000 }, { 0, 0 }, PINK },
+        { { 10, 10 }, { 0, 0 }, WHITE }, { { 50, 10 }, { 1, 0 }, WHITE }, { { 50, 50 }, { 1, 1 }, WHITE }, { { 10, 50 }, { 0, 1 }, WHITE },
+        { { 60, 10 }, { 0, 0 }, GREEN }, { { 100, 10 }, { 0, 0 }, GREEN }, { { 60, 50 }, { 0, 0 }, GREEN }
+    };
+    const uint32_t square[] = { 1, 2, 3, 1, 3, 4 };
+    const uint32_t triangle[] = { 7, 6, 5, 0, 1 };      // The last two are not a whole triangle
+    const uint32_t wrong[] = { 0, 2, 8 };
+
+    rlClearBackground(BLACK);
+    rlDrawTriangles(&texture, vertices, 8, square, 6);
+    rlDrawTriangles(nullptr, vertices, 8, triangle, 5);
+    rlDrawTriangles(nullptr, vertices, 8, wrong, 3);
+    rlDrawTriangles(nullptr, vertices, 8, square, 0);
+    rlDrawTriangles(nullptr, nullptr, 0, nullptr, 3);
+    RLImage screen = rlTakeScreenshot();
+    Check(At(screen, 15, 30) == RED && At(screen, 45, 30) == BLUE && At(screen, 9, 30) == BLACK && At(screen, 51, 30) == BLACK, "rlDrawTriangles with a texture");
+    Check(At(screen, 65, 15) == GREEN && At(screen, 95, 45) == BLACK, "rlDrawTriangles without a texture");
+    rlDestroyImage(screen);
+    rlEndFrame();
+
+    RLImage target = rlNewImage(60, 60, true, BLANK);
+    rlBeginImage(target);
+    rlDrawTriangles(&texture, vertices, 8, square, 6);
+    rlEndImage();
+    Check(rlGetImagePixel(target, 15, 30) == RED && rlGetImagePixel(target, 45, 30) == BLUE && rlGetImagePixel(target, 55, 30) == BLANK, "rlDrawTriangles to an image");
+    rlDestroyImage(target);
+    rlDestroyTexture(texture);
 }
 
 static void TestImageSaving()
@@ -3878,6 +3968,257 @@ static void TestImageAnimation()
     rlDestroyImageAnimation(cut);
 }
 
+// What the threads in TestThreadLoading work with
+struct LoadJob
+{
+    const RLModelData* Data;
+    RLModel Model;
+    RLTexture Texture;
+    RLShader Shader;
+    RLColor Color;
+    bool IsGood;
+};
+
+static SDL_AtomicInt RunningJobs;
+
+static int SDLCALL RunLoadJob(void* userData)
+{
+    LoadJob* job = (LoadJob*)userData;
+    job->IsGood = true;
+    for (int i = 0; i < 40; i++)
+    {
+        // Mipmaps and destroying are where threads meet
+        RLImage image = rlNewImage(64, 64, i % 2 == 0, job->Color);
+        RLTexture texture = rlLoadTextureFromImageWithMipmaps(image);
+        RLModel model = rlLoadModelFromData(job->Data);
+        rlDestroyImage(image);
+        job->IsGood = job->IsGood && texture.Texture && texture.MipmapCount == 7 && model.Parts;
+
+        rlDestroyTexture(job->Texture);
+        rlDestroyModel(&job->Model);
+        job->Texture = texture;
+        job->Model = model;
+    }
+    job->Shader = rlLoadShaderFromData(&PlainShader);
+    job->IsGood = job->IsGood && job->Shader.Shader;
+    SDL_AddAtomicInt(&RunningJobs, -1);
+    return 0;
+}
+
+static void TestThreadLoading()
+{
+    RLModelData data = MakeArm();
+    const RLColor colors[4] = { RED, GREEN, BLUE, GOLD };
+    LoadJob jobs[4] = {};
+    SDL_Thread* threads[4] = {};
+    SDL_SetAtomicInt(&RunningJobs, 4);
+    for (int i = 0; i < 4; i++)
+    {
+        jobs[i].Data = &data;
+        jobs[i].Color = colors[i];
+        threads[i] = SDL_CreateThread(RunLoadJob, "load", &jobs[i]);
+        if (!threads[i])
+            SDL_AddAtomicInt(&RunningJobs, -1);
+    }
+
+    // The main thread goes on with drawing, loading and destroying
+    int frames = 0;
+    bool isGood = true;
+    do
+    {
+        RLImage image = rlNewImage(32, 32, false, PURPLE);
+        RLTexture texture = rlLoadTextureFromImageWithMipmaps(image);
+        rlClearBackground(BLACK);
+        rlDrawTexture(texture, RLRectangle2F{ 0, 0, 50, 50 }, WHITE);
+        rlDestroyTexture(texture);
+        if (frames % 10 == 0)
+        {
+            RLImage screen = rlTakeScreenshot();
+            isGood = isGood && IsNear(At(screen, 25, 25), PURPLE);
+            rlDestroyImage(screen);
+        }
+        rlDestroyImage(image);
+        rlEndFrame();
+        frames++;
+    } while (SDL_GetAtomicInt(&RunningJobs) > 0);
+    for (SDL_Thread* thread : threads)
+        SDL_WaitThread(thread, NULL);
+    Check(isGood, "drawing while other threads load");
+
+    rlClearBackground(BLACK);
+    for (int i = 0; i < 4; i++)
+    {
+        isGood = isGood && threads[i] && jobs[i].IsGood;
+        rlDrawTexture(jobs[i].Texture, RLRectangle2F{ (float)i * 50, 0, 40, 40 }, WHITE);
+    }
+    RLCamera3D flat = {};
+    flat.Projection = RLCP_ORTHOGRAPHIC;
+    flat.FieldOfView = 10;
+    flat.Position = { 0, 0, 10 };
+    rlBeginCamera3D(flat);
+    for (int i = 0; i < 4; i++)
+        rlDrawModel(jobs[i].Model, rlMatrixTranslate(-6.0f + (float)i * 3, -4, 0), WHITE);
+    rlEndCamera3D();
+    RLImage screen = rlTakeScreenshot();
+    for (int i = 0; i < 4; i++)
+        isGood = isGood && IsNear(At(screen, (float)i * 50 + 20, 20), colors[i]) && At(screen, 40 + (float)i * 60, 170) == GREEN;
+    Check(isGood, "textures, models and shaders from other threads");
+    rlDestroyImage(screen);
+    rlEndFrame();
+
+    for (LoadJob& job : jobs)
+    {
+        rlDestroyTexture(job.Texture);
+        rlDestroyModel(job.Model);
+        rlDestroyShader(job.Shader);
+    }
+    rlDestroyModelData(data);
+}
+
+struct ListJob
+{
+    RLMeshList List;            // Without one it is drawn right away
+    const RLModel* Model;
+    const RLPose* Pose;
+    const RLMesh* Cube;
+    int Number;
+};
+
+// The same things, one time with a list and one time without
+static int SDLCALL RunListJob(void* userData)
+{
+    const ListJob* job = (const ListJob*)userData;
+    const RLMeshList list = job->List;
+    const float x = -6.0f + (float)job->Number * 4;
+    RLMaterial twoSided = RLMaterialDefault, red = RLMaterialDefault;
+    twoSided.IsTwoSided = true;
+    red.Color = RED;
+    const RLMatrix mirrored = rlMatrixMultiply(rlMatrixTranslate(x, -3.5f, 0), rlMatrixScale(-1, 1, 1));
+    const RLMatrix places[3] = { rlMatrixTranslate(x + 1.5f, 3, 0), mirrored, rlMatrixTranslate(x + 1.5f, 1, 0) };
+    const RLPose poses[2] = { *job->Pose, RLPose{} };
+    const RLMatrix bent[2] = { rlMatrixTranslate(x, 0, 0), rlMatrixTranslate(x, -3, 1) };
+
+    if (list.List)
+    {
+        rlClearMeshList(list);
+        rlAddModelInstanced(list, *job->Model, poses, bent, 2, job->Number == 1 ? GRAY : WHITE);
+        rlAddMeshInstanced(list, *job->Cube, red, places, 3);
+        rlAddMesh(list, *job->Cube, twoSided, rlMatrixTranslate(x, 4, 0));
+        rlAddMesh(list, job->Cube, NULL, NULL);
+        rlAddModelPose(list, *job->Model, *job->Pose, mirrored, WHITE);
+        rlAddModel(list, *job->Model, rlMatrixTranslate(x + 2, -1, 0), WHITE);
+    }
+    else
+    {
+        rlDrawModelInstanced(*job->Model, poses, bent, 2, job->Number == 1 ? GRAY : WHITE);
+        rlDrawMeshInstanced(*job->Cube, red, places, 3);
+        rlDrawMesh(*job->Cube, twoSided, rlMatrixTranslate(x, 4, 0));
+        rlDrawMesh(job->Cube, NULL, NULL);
+        rlDrawModelPose(*job->Model, *job->Pose, mirrored, WHITE);
+        rlDrawModel(*job->Model, rlMatrixTranslate(x + 2, -1, 0), WHITE);
+    }
+    return 0;
+}
+
+static void TestMeshLists()
+{
+    RLModelData data = MakeArm();
+    RLModel model = rlLoadModelFromData(data);
+    RLPose pose = rlNewPose(model);
+    rlAnimatePose(&pose, rlFindAnimation(model, "Bend"), 1, false);
+    RLMeshData cubeData = rlNewMeshDataCube(RLVector3F{ 1, 1, 1 });
+    RLMesh cube = rlLoadMeshFromData(cubeData);
+
+    RLCamera3D camera = {};
+    camera.Position = { 3, 4, 14 };
+    camera.FieldOfView = 50;
+    camera.Up = { 0, 1, 0 };
+    RLLight sun = rlMakeSun(RLVector3F{ -1, -2, -3 }, WHITE);
+
+    ListJob jobs[4] = {};
+    for (int i = 0; i < 4; i++)
+        jobs[i] = ListJob{ rlNewMeshList(), &model, &pose, &cube, i };
+
+    // Without a transform, with one that turns, and with one that mirrors
+    const RLMatrix transforms[3] = { RLMatrixIdentity, rlMatrixCompose(RLPoint3F{ 0.5f, 0, 0 }, rlQuaternionFromAxisAngle(RLVector3F{ 0, 1, 0 }, 0.5f), RLVector3F{ 1, 1.2f, 1 }), rlMatrixScale(-1, 1, 1) };
+    bool isSame = true, hasPicture = true, isKept = true;
+    for (int round = 0; round < 3; round++)
+    {
+        RLImage pictures[3] = {};
+        for (int kind = 0; kind < 3; kind++)
+        {
+            SDL_Thread* threads[4] = {};
+            for (int i = 0; kind == 1 && i < 4; i++)
+                threads[i] = SDL_CreateThread(RunListJob, "list", &jobs[i]);
+            for (SDL_Thread* thread : threads)
+                SDL_WaitThread(thread, NULL);
+
+            rlClearBackground(BLACK);
+            rlBeginCamera3D(camera);
+            rlBeginLights(&sun, 1, GRAY);
+            rlBeginTransform3D(transforms[round]);
+            for (const ListJob& job : jobs)
+            {
+                ListJob direct = job;
+                direct.List.List = NULL;
+                if (kind == 0)
+                    RunListJob(&direct);
+                else
+                    rlDrawMeshList(job.List);
+            }
+            rlEndTransform3D();
+            rlEndLights();
+            rlEndCamera3D();
+            pictures[kind] = rlTakeScreenshot();
+            rlEndFrame();
+        }
+
+        int drawn = 0;
+        for (uint32_t i = 0; pictures[0].Pixels && i < pictures[0].Width * pictures[0].Height; i++)
+        {
+            RLColor color = rlGetImagePixel(pictures[0], i % pictures[0].Width, i / pictures[0].Width);
+            drawn += color.R + color.G + color.B > 0;
+        }
+        hasPicture = hasPicture && drawn > 2000;
+        isSame = isSame && IsSameImage(pictures[0], pictures[1]);
+        isKept = isKept && IsSameImage(pictures[1], pictures[2]);
+        for (const RLImage& picture : pictures)
+            rlDestroyImage(picture);
+    }
+    Check(hasPicture && isSame, "mesh lists from threads draw the same as without");
+    Check(isKept, "a mesh list can be drawn again");
+
+    // Nothing to draw, no camera, and lists that are not there
+    rlClearBackground(BLACK);
+    rlDrawMeshList(jobs[0].List);
+    rlBeginCamera3D(camera);
+    rlClearMeshList(jobs[1].List);
+    rlDrawMeshList(jobs[1].List);
+    rlAddMesh(RLMeshList{}, &cube, NULL, NULL);
+    rlAddMesh(jobs[1].List, RLMesh{}, RLMaterialDefault, RLMatrixIdentity);
+    rlAddModel(jobs[1].List, RLModel{}, RLMatrixIdentity, WHITE);
+    rlAddModel(RLMeshList{}, model, RLMatrixIdentity, WHITE);
+    rlClearMeshList(RLMeshList{});
+    rlDrawMeshList(RLMeshList{});
+    rlDestroyMeshList(RLMeshList{});
+    rlDrawMeshList(jobs[1].List);
+    rlEndCamera3D();
+    RLImage screen = rlTakeScreenshot();
+    RLImage black = rlNewImage(screen.Width, screen.Height, false, BLACK);
+    Check(screen.Pixels && IsSameImage(screen, black), "empty mesh lists, and without a camera");
+    rlDestroyImage(screen);
+    rlDestroyImage(black);
+    rlEndFrame();
+
+    for (const ListJob& job : jobs)
+        rlDestroyMeshList(job.List);
+    rlDestroyMesh(cube);
+    rlDestroyMeshData(cubeData);
+    rlDestroyPose(pose);
+    rlDestroyModel(model);
+    rlDestroyModelData(data);
+}
+
 int main()
 {
     TestTypes();
@@ -3894,6 +4235,9 @@ int main()
     SDL_memset(longName, 'x', sizeof(longName) - 1);
     longName[sizeof(longName) - 1] = 0;
 
+    EventLog eventLog = {};
+    rlSetEventCallback(OnEvent, &eventLog);
+
     if (!rlInitAppSimple(320, 200, longName, RLWF_HIDDEN | RLWF_RESIZABLE | RLWF_NO_VSYNC))
     {
         printf("FAIL could not start\n");
@@ -3909,6 +4253,7 @@ int main()
     Check((flags & SDL_WINDOW_RESIZABLE) && (flags & SDL_WINDOW_HIDDEN), "window flags are applied");
     SDL_free(windows);
 
+    TestEventCallback(eventLog);
     TestImages();
     TestImageLoading();
     TestKeyboard();
@@ -3929,6 +4274,7 @@ int main()
     TestTextureOptions();
     TestMipmaps();
     TestNinePatch();
+    TestTriangles();
     TestImageSaving();
     TestImageDrawingOnGPU();
     TestCamera3D();
@@ -3948,6 +4294,8 @@ int main()
     TestAnimationLoading();
     TestShaders();
     TestShaderLoading();
+    TestThreadLoading();
+    TestMeshLists();
     // Before TestWindow: Windows slows down a hidden window after its opacity has changed
     TestTiming();
     TestWindow();

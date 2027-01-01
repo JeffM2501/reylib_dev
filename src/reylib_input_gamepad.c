@@ -1,4 +1,5 @@
 #include "reylib_input_gamepad.h"
+#include "reylib_log.h"
 
 #include "platforms/reylib_platform.h"
 
@@ -185,7 +186,7 @@ bool rlInitGamepads(void)
 
     if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD))
     {
-        SDL_Log("reylib: could not start gamepads: %s", SDL_GetError());
+        RL_LOG_WARNING("GAMEPAD: Could not start gamepads: %s", SDL_GetError());
         return false;
     }
 
