@@ -21,6 +21,7 @@ jobs:
         run: |
           brew install sdl3 pkgconf
           curl -fsSL https://github.com/premake/premake-core/releases/download/v5.0.0/premake-5.0.0-macosx.tar.gz | tar xz
+          chmod +x premake5
           ./premake5 --version
           pkg-config --modversion sdl3
 
