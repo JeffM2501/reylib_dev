@@ -2,20 +2,20 @@
 #include "reylib_gpu.h"
 #include "reylib_math.h"
 
-RLLight rlMakeSun(RLVector3F direction, RLColor color)
+RLLight rlMakeDirectionalLight(RLVector3F direction, RLColor color)
 {
     RLLight light = { 0 };
-    light.Type = RLLT_SUN;
+    light.Type = RLLT_DIRECTIONAL_LIGHT;
     light.Color = color;
     light.Brightness = 1;
     light.Direction = direction;
     return light;
 }
 
-RLLight rlMakeLamp(RLPoint3F position, float range, RLColor color)
+RLLight rlMakePointLight(RLPoint3F position, float range, RLColor color)
 {
     RLLight light = { 0 };
-    light.Type = RLLT_LAMP;
+    light.Type = RLLT_POINT_LIGHT;
     light.Color = color;
     light.Brightness = 1;
     light.Position = position;
@@ -23,10 +23,10 @@ RLLight rlMakeLamp(RLPoint3F position, float range, RLColor color)
     return light;
 }
 
-RLLight rlMakeSpot(RLPoint3F position, RLVector3F direction, float range, float angle, RLColor color)
+RLLight rlMakeSpotLight(RLPoint3F position, RLVector3F direction, float range, float angle, RLColor color)
 {
-    RLLight light = rlMakeLamp(position, range, color);
-    light.Type = RLLT_SPOT;
+    RLLight light = rlMakePointLight(position, range, color);
+    light.Type = RLLT_SPOT_LIGHT;
     light.Direction = direction;
     light.Angle = angle;
     return light;
@@ -37,7 +37,7 @@ static bool ConvertLight(const RLLight* light, RLGpuLight* result)
 {
     RLVector3F direction = rlVector3FNormalize(light->Direction);
     bool hasDirection = rlVector3FLengthSqr(direction) > 0;
-    if (!(light->Brightness > 0) || (light->Type != RLLT_LAMP && !hasDirection) || (light->Type != RLLT_SUN && !(light->Range > 0)))
+    if (!(light->Brightness > 0) || (light->Type != RLLT_POINT_LIGHT && !hasDirection) || (light->Type != RLLT_DIRECTIONAL_LIGHT && !(light->Range > 0)))
         return false;
 
     *result = (RLGpuLight){ 0 };
@@ -48,7 +48,7 @@ static bool ConvertLight(const RLLight* light, RLGpuLight* result)
     result->Direction[0] = direction.X;
     result->Direction[1] = direction.Y;
     result->Direction[2] = direction.Z;
-    if (light->Type == RLLT_SUN)
+    if (light->Type == RLLT_DIRECTIONAL_LIGHT)
         return true;
 
     result->Position[0] = light->Position.X;
@@ -59,7 +59,7 @@ static bool ConvertLight(const RLLight* light, RLGpuLight* result)
     // A cone that is wider than everything
     result->Direction[3] = -2;
     result->Color[3] = 1;
-    if (light->Type == RLLT_SPOT)
+    if (light->Type == RLLT_SPOT_LIGHT)
     {
         // The outer fifth is the soft edge
         float edge = SDL_clamp(light->Angle, 0.0f, 360.0f) / 2 * RL_DEG2RAD;

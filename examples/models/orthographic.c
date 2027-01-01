@@ -10,7 +10,7 @@ int main(void)
     RLMesh cube = exMakeMesh(rlNewMeshDataCube((RLVector3F){ 1, 1, 1 }));
     RLCamera3D camera = { 0 };
     camera.Position = (RLPoint3F){ 10, 9, 10 };
-    const RLLight sun = rlMakeSun((RLVector3F){ -0.5f, -1, -0.2f }, WHITE);
+    const RLLight sun = rlMakeDirectionalLight((RLVector3F){ -0.5f, -1, -0.2f }, WHITE);
 
     while (!rlWantExit())
     {

@@ -66,7 +66,7 @@ int main(void)
     camera.Position = (RLPoint3F){ 0, 3.5f, 7 };
     camera.Target = (RLPoint3F){ 0, 1, 0 };
 
-    RLLight sun = rlMakeSun((RLVector3F){ -0.5f, -1, -0.8f }, WHITE);
+    RLLight sun = rlMakeDirectionalLight((RLVector3F){ -0.5f, -1, -0.8f }, WHITE);
     RLRenderTarget screen = { 0 };
     bool isOldScreen = true;
 

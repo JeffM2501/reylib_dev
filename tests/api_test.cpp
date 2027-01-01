@@ -2255,19 +2255,19 @@ static RLColor GetLitColor(const RLLight* lights, int count, RLVector3F ambient,
 
 static void TestLights()
 {
-    RLLight sun = rlMakeSun(RLVector3F{ 0, 0, -2 }, WHITE);
-    RLLight lamp = rlMakeLamp(RLPoint3F{ 1, 2, 3 }, 8, RED);
-    RLLight spot = rlMakeSpot(RLPoint3F{ 1, 2, 3 }, RLVector3F{ 0, -1, 0 }, 9, 30, BLUE);
+    RLLight sun = rlMakeDirectionalLight(RLVector3F{ 0, 0, -2 }, WHITE);
+    RLLight lamp = rlMakePointLight(RLPoint3F{ 1, 2, 3 }, 8, RED);
+    RLLight spot = rlMakeSpotLight(RLPoint3F{ 1, 2, 3 }, RLVector3F{ 0, -1, 0 }, 9, 30, BLUE);
     Check(sun.Type == RLLT_SUN && sun.Brightness == 1 && sun.Direction.Z == -2 && lamp.Type == RLLT_LAMP && lamp.Range == 8 && lamp.Position.Y == 2 && lamp.Color == RED
-        && spot.Type == RLLT_SPOT && spot.Angle == 30 && spot.Range == 9 && spot.Direction.Y == -1 && spot.Brightness == 1, "rlMakeSun, rlMakeLamp and rlMakeSpot");
+        && spot.Type == RLLT_SPOT && spot.Angle == 30 && spot.Range == 9 && spot.Direction.Y == -1 && spot.Brightness == 1, "rlMakeDirectionalLight, rlMakePointLight and rlMakeSpotLight");
 
     rlSetWindowSize(RLVector2F{ 320, 200 });
     RLMesh ball = MakeMesh(rlNewMeshDataSphere(1, 96, 192));
     RLMesh plane = MakeMesh(rlNewMeshDataPlane(RLVector2F{ 2, 2 }, 1, 1));
 
     // Every pixel of a ball against the formula. It is stretched, mirrored and turned, with both kinds of cameras.
-    RLLight lights[4] = { rlMakeSun(RLVector3F{ -1, -2, -1 }, RLColor{ 200, 180, 120, 255 }), rlMakeLamp(RLPoint3F{ -2, 0.5f, 2 }, 4, SKYBLUE),
-        rlMakeSpot(RLPoint3F{ 1, 0, 4 }, RLVector3F{ -0.1f, 0, -1 }, 8, 25, GREEN), rlMakeLamp(RLPoint3F{ 0, -3, 0 }, 5, RED) };
+    RLLight lights[4] = { rlMakeDirectionalLight(RLVector3F{ -1, -2, -1 }, RLColor{ 200, 180, 120, 255 }), rlMakePointLight(RLPoint3F{ -2, 0.5f, 2 }, 4, SKYBLUE),
+        rlMakeSpotLight(RLPoint3F{ 1, 0, 4 }, RLVector3F{ -0.1f, 0, -1 }, 8, 25, GREEN), rlMakePointLight(RLPoint3F{ 0, -3, 0 }, 5, RED) };
     lights[1].Brightness = 1.5f;
     lights[3].Brightness = 0.5f;
     int most = 0, wrong = 0, compared = 0;
@@ -2360,15 +2360,15 @@ static void TestLights()
     RLLight many[30];
     for (int i = 0; i < 30; i++)
     {
-        many[i] = rlMakeSun(RLVector3F{ 0, 0, -1 }, RLColor{ 10, 10, 10, 255 });
+        many[i] = rlMakeDirectionalLight(RLVector3F{ 0, 0, -1 }, RLColor{ 10, 10, 10, 255 });
         if (i == 0)
             many[i].Brightness = 0;
         if (i == 1)
             many[i].Direction = { 0, 0, 0 };
         if (i == 2)
-            many[i] = rlMakeLamp(RLPoint3F{ 0, 0, 1 }, 0, WHITE);
+            many[i] = rlMakePointLight(RLPoint3F{ 0, 0, 1 }, 0, WHITE);
         if (i == 3)
-            many[i] = rlMakeSpot(RLPoint3F{ 0, 0, 1 }, RLVector3F{ 0, 0, -1 }, 5, 0, BLACK);
+            many[i] = rlMakeSpotLight(RLPoint3F{ 0, 0, 1 }, RLVector3F{ 0, 0, -1 }, 5, 0, BLACK);
     }
     RLMaterial glass = RLMaterialDefault;
     glass.Color = RLColor{ 255, 255, 255, 128 };
@@ -2830,7 +2830,7 @@ static void TestAnimatedModels()
     RLModel lit = rlLoadModelFromData(side);
     rlClearBackground(BLACK);
     rlBeginCamera3D(flat);
-    RLLight sun = rlMakeSun(RLVector3F{ -1, 0, 0 }, WHITE);
+    RLLight sun = rlMakeDirectionalLight(RLVector3F{ -1, 0, 0 }, WHITE);
     rlBeginLights(&sun, 1, BLACK);
     rlDrawModelPose(lit, pose, rlMatrixTranslate(0, 0, 0), WHITE);
     screen = rlTakeScreenshot();
@@ -2968,7 +2968,7 @@ static void DrawEverything(const RLModel& arm, const RLPose& pose, const RLMesh&
     material.Texture = texture;
     rlDrawMesh(ball, material, rlMatrixTranslate(1, 1, 0));
 
-    RLLight lights[3] = { rlMakeSun(RLVector3F{ -1, -2, -1 }, WHITE), rlMakeLamp(RLPoint3F{ 2, 3, 3 }, 6, ORANGE), rlMakeSpot(RLPoint3F{ 4, 4, 1 }, RLVector3F{ -0.2f, -1, 0 }, 8, 40, SKYBLUE) };
+    RLLight lights[3] = { rlMakeDirectionalLight(RLVector3F{ -1, -2, -1 }, WHITE), rlMakePointLight(RLPoint3F{ 2, 3, 3 }, 6, ORANGE), rlMakeSpotLight(RLPoint3F{ 4, 4, 1 }, RLVector3F{ -0.2f, -1, 0 }, 8, 40, SKYBLUE) };
     rlBeginLights(lights, 3, RLColor{ 40, 40, 50, 255 });
     material.Shininess = 0.7f;
     material.Emission = { 20, 0, 30, 0 };
@@ -4133,7 +4133,7 @@ static void TestMeshLists()
     camera.Position = { 3, 4, 14 };
     camera.FieldOfView = 50;
     camera.Up = { 0, 1, 0 };
-    RLLight sun = rlMakeSun(RLVector3F{ -1, -2, -3 }, WHITE);
+    RLLight sun = rlMakeDirectionalLight(RLVector3F{ -1, -2, -3 }, WHITE);
 
     ListJob jobs[4] = {};
     for (int i = 0; i < 4; i++)

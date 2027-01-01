@@ -11,7 +11,7 @@ int main(void)
     RLMesh box = exMakeMesh(rlNewMeshDataCube((RLVector3F){ 1, 1, 1 }));
     RLCamera3D camera = { 0 };
     camera.Position = (RLPoint3F){ 0, 3, -9 };
-    const RLLight sun = rlMakeSun((RLVector3F){ -0.3f, -1, 0.6f }, WHITE);
+    const RLLight sun = rlMakeDirectionalLight((RLVector3F){ -0.3f, -1, 0.6f }, WHITE);
     float yaw = 0, pitch = 0, roll = 0;
 
     while (!rlWantExit())

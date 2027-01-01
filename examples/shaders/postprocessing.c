@@ -14,7 +14,7 @@ int main(void)
     Scene scene = MakeScene();
     RLRenderTarget screen = rlCreateRenderTarget(960, 540);
     rlSetShaderVector2F(shader, "Pixel", (RLVector2F){ 1 / 960.0f, 1 / 540.0f });
-    const RLLight sun = rlMakeSun((RLVector3F){ -0.5f, -1, -0.7f }, WHITE);
+    const RLLight sun = rlMakeDirectionalLight((RLVector3F){ -0.5f, -1, -0.7f }, WHITE);
     int effect = 7;
 
     while (!rlWantExit())

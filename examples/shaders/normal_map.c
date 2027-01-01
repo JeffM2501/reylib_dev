@@ -49,7 +49,7 @@ int main(void)
         exOrbitCamera(&camera);
         float time = (float)rlGetTime();
         rlSetShaderFloat(shader, "Strength", strength);
-        const RLLight lamp = rlMakeLamp((RLPoint3F){ cosf(time) * 4, 2.5f, sinf(time) * 4 }, 14, WHITE);
+        const RLLight lamp = rlMakePointLight((RLPoint3F){ cosf(time) * 4, 2.5f, sinf(time) * 4 }, 14, WHITE);
 
         rlClearBackground((RLColor){ 25, 25, 35, 255 });
         rlBeginCamera3D(&camera);

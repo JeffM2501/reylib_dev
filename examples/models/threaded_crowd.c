@@ -89,7 +89,7 @@ int main(void)
 
     RLCamera3D camera = { 0 };
     camera.Position = (RLPoint3F){ 0, 20, 46 };
-    const RLLight sun = rlMakeSun((RLVector3F){ -0.5f, -1, -0.7f }, WHITE);
+    const RLLight sun = rlMakeDirectionalLight((RLVector3F){ -0.5f, -1, -0.7f }, WHITE);
     bool useThreads = true;
     float milliseconds = 0;
 

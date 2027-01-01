@@ -11,7 +11,7 @@ int main(void)
     Scene scene = MakeScene();
     RLLight lamps[4] =
     {
-        rlMakeLamp((RLPoint3F){ -4, 2, -4 }, 12, GOLD), rlMakeLamp((RLPoint3F){ 4, 2, 4 }, 12, RED), rlMakeLamp((RLPoint3F){ -4, 2, 4 }, 12, GREEN), rlMakeLamp((RLPoint3F){ 4, 2, -4 }, 12, BLUE)
+        rlMakePointLight((RLPoint3F){ -4, 2, -4 }, 12, GOLD), rlMakePointLight((RLPoint3F){ 4, 2, 4 }, 12, RED), rlMakePointLight((RLPoint3F){ -4, 2, 4 }, 12, GREEN), rlMakePointLight((RLPoint3F){ 4, 2, -4 }, 12, BLUE)
     };
 
     while (!rlWantExit())

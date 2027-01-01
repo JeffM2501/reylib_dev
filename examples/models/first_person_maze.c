@@ -56,7 +56,7 @@ int main(void)
 
         rlClearBackground(SKYBLUE);
         rlBeginCamera3D(&camera);
-        const RLLight lamp = rlMakeLamp(camera.Position, 7, (RLColor){ 255, 230, 190, 255 });
+        const RLLight lamp = rlMakePointLight(camera.Position, 7, (RLColor){ 255, 230, 190, 255 });
         rlBeginLights(&lamp, 1, (RLColor){ 70, 70, 90, 255 });
         rlDrawMesh(&maze, &material, NULL);
         rlEndLights();

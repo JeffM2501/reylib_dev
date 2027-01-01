@@ -16,7 +16,7 @@ int main(void)
     float strength = 0.4f;
     RLCamera3D camera = { 0 };
     camera.Position = (RLPoint3F){ 0, 2, 5 };
-    const RLLight sun = rlMakeSun((RLVector3F){ -0.5f, -1, -0.7f }, WHITE);
+    const RLLight sun = rlMakeDirectionalLight((RLVector3F){ -0.5f, -1, -0.7f }, WHITE);
 
     while (!rlWantExit())
     {

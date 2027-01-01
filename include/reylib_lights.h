@@ -16,12 +16,12 @@ extern "C" {            // Prevents name mangling of functions
 
     typedef enum RLLightType
     {
-        RLLT_SUN = 0,           // Far away, so it comes from the same direction everywhere
-        RLLT_LAMP,              // Shines in all directions
-        RLLT_SPOT               // Shines in a cone
+        RLLT_DIRECTIONAL_LIGHT = 0,           // Far away, so it comes from the same direction everywhere
+        RLLT_POINT_LIGHT,              // Shines in all directions
+        RLLT_SPOT_LIGHT               // Shines in a cone
     }RLLightType;
 
-    // rlMakeSun, rlMakeLamp and rlMakeSpot fill this in. All of it can be changed at any time.
+    // rlMakeDirectionalLight, rlMakePointLight and rlMakeSpotLight fill this in. All of it can be changed at any time.
     typedef struct RLLight
     {
         RLLightType Type;
@@ -35,9 +35,9 @@ extern "C" {            // Prevents name mangling of functions
     }RLLight;
 
     // With a brightness of 1
-    RL_API RLLight rlMakeSun(RLVector3F direction, RLColor color);
-    RL_API RLLight rlMakeLamp(RLPoint3F position, float range, RLColor color);
-    RL_API RLLight rlMakeSpot(RLPoint3F position, RLVector3F direction, float range, float angle, RLColor color);
+    RL_API RLLight rlMakeDirectionalLight(RLVector3F direction, RLColor color);
+    RL_API RLLight rlMakePointLight(RLPoint3F position, float range, RLColor color);
+    RL_API RLLight rlMakeSpotLight(RLPoint3F position, RLVector3F direction, float range, float angle, RLColor color);
 
     // Meshes that are drawn after this are lit by these lights. Ambient is the light that is everywhere,
     // so that the dark side is not black, for example { 60, 60, 70, 255 }.

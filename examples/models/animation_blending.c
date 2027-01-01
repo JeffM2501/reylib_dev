@@ -20,7 +20,7 @@ int main(void)
     RLCamera3D camera = { 0 };
     camera.Position = (RLPoint3F){ 3, 2, 4 };
     camera.Target = (RLPoint3F){ 0, 1.1f, 0 };
-    const RLLight sun = rlMakeSun((RLVector3F){ -0.5f, -1, -0.7f }, WHITE);
+    const RLLight sun = rlMakeDirectionalLight((RLVector3F){ -0.5f, -1, -0.7f }, WHITE);
 
     while (!rlWantExit())
     {

@@ -12,7 +12,7 @@ int main(void)
     RLShader shader = rlLoadShaderFromData(&AsciiShader);
     Scene scene = MakeScene();
     RLRenderTarget screen = rlCreateRenderTarget(960, 540);
-    const RLLight sun = rlMakeSun((RLVector3F){ -0.5f, -1, -0.7f }, WHITE);
+    const RLLight sun = rlMakeDirectionalLight((RLVector3F){ -0.5f, -1, -0.7f }, WHITE);
     float size = 10;
 
     while (!rlWantExit())

@@ -106,9 +106,9 @@ int main(int argc, char** argv)
 
         // One light from above, and one from where we are
         RLLight lights[2];
-        lights[0] = rlMakeSun((RLVector3F){ -1, -2, -1 }, WHITE);
+        lights[0] = rlMakeDirectionalLight((RLVector3F){ -1, -2, -1 }, WHITE);
         lights[0].Brightness = 0.6f;
-        lights[1] = rlMakeSun(rlVector3FSubtract(camera.Target, camera.Position), WHITE);
+        lights[1] = rlMakeDirectionalLight(rlVector3FSubtract(camera.Target, camera.Position), WHITE);
         lights[1].Brightness = 0.3f;
         rlBeginLights(lights, 2, (RLColor){ 70, 70, 80, 255 });
         rlDrawModelPose(&model, &pose, NULL, WHITE);

@@ -48,7 +48,7 @@ int main(int argc, char** argv)
     RLCamera3D camera = { 0 };
     camera.Target = rlVector3FLerp(model.Bounds.Min, model.Bounds.Max, 0.5f);
     camera.Position = rlVector3FAdd(camera.Target, rlVector3FScale((RLVector3F){ 1, 0.8f, 1.6f }, largest));
-    const RLLight sun = rlMakeSun((RLVector3F){ -0.5f, -1, -0.7f }, WHITE);
+    const RLLight sun = rlMakeDirectionalLight((RLVector3F){ -0.5f, -1, -0.7f }, WHITE);
     bool showBounds = false;
 
     while (!rlWantExit())

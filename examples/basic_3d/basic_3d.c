@@ -137,9 +137,9 @@ static void Render(void)
     float time = (float)rlGetTime();
     RLPoint3F lampPosition = { sinf(time) * 5, 1.5f, cosf(time) * 2 - 2 };
     RLLight lights[2];
-    lights[0] = rlMakeSun((RLVector3F){ -1, -2, -1.5f }, WHITE);
+    lights[0] = rlMakeDirectionalLight((RLVector3F){ -1, -2, -1.5f }, WHITE);
     lights[0].Brightness = 0.5f;
-    lights[1] = rlMakeLamp(lampPosition, 6, GOLD);
+    lights[1] = rlMakePointLight(lampPosition, 6, GOLD);
     rlBeginLights(lights, 2, (RLColor){ 90, 90, 110, 255 });
     rlDrawSphere(lampPosition, 0.1f, YELLOW);
 

@@ -6,7 +6,7 @@ First reviewed 2026-12-30 at commit `c831297`, against raylib **6.2** (`raylib.h
 
 - **Build:** premake generates everything from a fresh copy, including the SDL download.
 - **API:** the bugs found in the review are fixed, and the headers work from C and C++.
-- **Parity:** 376 of 619 raylib functions have a working equivalent, and 243 are missing.
+- **Parity:** 449 of 619 raylib functions have a working equivalent, and 170 are missing.
 - **Renderer:** entirely SDL_GPU, for 2D and 3D, with custom shaders.
 - **Prefix:** `rl` stays. reylib replaces raylib and will never be linked with it.
 

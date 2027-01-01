@@ -58,7 +58,7 @@ int main(void)
         rlEndRenderTarget();
 
         // Then the scene. What is further away than in that picture is in the shadow.
-        const RLLight sun = rlMakeSun(forward, (RLColor){ 255, 245, 225, 255 });
+        const RLLight sun = rlMakeDirectionalLight(forward, (RLColor){ 255, 245, 225, 255 });
         rlClearBackground(SKYBLUE);
         rlBeginCamera3D(&scene.Camera);
         rlBeginLights(&sun, 1, (RLColor){ 70, 80, 110, 255 });

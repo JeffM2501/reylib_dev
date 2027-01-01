@@ -21,7 +21,7 @@ int main(void)
         if (rlIsMouseButtonDown(RLMB_LEFT))
             rlOrbitCamera3D(&camera, rlGetMouseDelta().X * 0.3f, -rlGetMouseDelta().Y * 0.3f, 1);
         float time = (float)rlGetTime();
-        const RLLight lights[2] = { rlMakeSun((RLVector3F){ -0.5f, -0.8f, -0.8f }, WHITE), rlMakeLamp((RLPoint3F){ cosf(time) * 4, sinf(time) * 2, 3 }, 12, ORANGE) };
+        const RLLight lights[2] = { rlMakeDirectionalLight((RLVector3F){ -0.5f, -0.8f, -0.8f }, WHITE), rlMakePointLight((RLPoint3F){ cosf(time) * 4, sinf(time) * 2, 3 }, 12, ORANGE) };
 
         rlClearBackground((RLColor){ 60, 65, 75, 255 });
         rlBeginCamera3D(&camera);

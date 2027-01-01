@@ -29,7 +29,7 @@ int main(void)
 
     RLCamera3D camera = { 0 };
     camera.Position = (RLPoint3F){ 0, 7, 14 };
-    const RLLight lamp = rlMakeLamp((RLPoint3F){ 0, 0, 0 }, 60, WHITE);
+    const RLLight lamp = rlMakePointLight((RLPoint3F){ 0, 0, 0 }, 60, WHITE);
 
     while (!rlWantExit())
     {

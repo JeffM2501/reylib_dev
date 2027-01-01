@@ -22,7 +22,7 @@ int main(void)
     material.Shininess = 0.5f;
     RLCamera3D camera = { 0 };
     camera.Position = (RLPoint3F){ -80, 50, 80 };
-    const RLLight lights[2] = { rlMakeSun((RLVector3F){ -0.5f, -1, -0.7f }, WHITE), rlMakeLamp((RLPoint3F){ 0, 0, 0 }, 45, SKYBLUE) };
+    const RLLight lights[2] = { rlMakeDirectionalLight((RLVector3F){ -0.5f, -1, -0.7f }, WHITE), rlMakePointLight((RLPoint3F){ 0, 0, 0 }, 45, SKYBLUE) };
 
     while (!rlWantExit())
     {
