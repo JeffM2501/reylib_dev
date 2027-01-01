@@ -365,7 +365,9 @@ The first run downloads the official SDL3 development package into `external`. T
 
 **macOS**: run `brew install sdl3 pkgconf premake`, then `premake5 gmake` and `make -C build`.
 
-**Linux** (not tested yet): install SDL3 and pkg-config, then run `premake5 gmake` and `make -C build`.
+**Linux**: install the development package of SDL3 and pkg-config, then run `premake5 gmake` and `make -C build`. Without a package for SDL3, as on Ubuntu 24.04, build it from its [source](https://github.com/libsdl-org/SDL/releases).
+
+Wayland does not let programs choose where their window is or keep it on top, so `rlSetWindowPosition` and `RLWF_TOPMOST` do nothing there. Opacity and window icons depend on the desktop.
 
 Add `--shared` to the premake command to build a shared library. Programs that use it must define `REYLIB_USE_SHARED`.
 

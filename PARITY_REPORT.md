@@ -22,9 +22,10 @@ First reviewed 2026-12-30 at commit `c831297`, against raylib **6.2** (`raylib.h
 | MinGW x64, Debug | Builds, API test passes on D3D12 and Vulkan |
 | MSVC ARM64 | Configured, not built: the ARM64 tools were not installed |
 | macOS 15 on Apple Silicon, Debug | Builds, API test passes with Metal, on a virtual Mac of GitHub |
-| Linux | Configured to use the installed SDL3 through pkg-config, never run |
+| Ubuntu 24.04 x64, Debug, Release, shared, GCC and Clang | Builds without warnings, API test passes with Vulkan on X11, with Mesa's software driver |
+| Ubuntu 24.04 x64, Wayland | Draws the same picture. 6 window and clipboard checks fail without a real desktop, because Wayland does not support them or the test computer has no keyboard |
 
-GitHub Actions runs the macOS build and its tests after every push, see `.github/workflows/macos.yml`. Still open: the same for the other targets.
+GitHub Actions runs the macOS and Linux (X11, Debug) builds and their tests after every push, see `.github/workflows`. Still open: the same for Windows.
 
 ## 2. API
 
