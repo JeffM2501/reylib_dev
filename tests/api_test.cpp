@@ -2230,13 +2230,13 @@ static RLColor GetLitColor(const RLLight* lights, int count, RLVector3F ambient,
         RLVector3F color = RLVector3F{ lights[i].Color.R / 255.0f, lights[i].Color.G / 255.0f, lights[i].Color.B / 255.0f } * lights[i].Brightness;
         RLVector3F direction = rlVector3FNormalize(lights[i].Direction);
         RLVector3F toLight = -direction;
-        if (lights[i].Type != RLLT_SUN)
+        if (lights[i].Type != RLLT_DIRECTIONAL_LIGHT)
         {
             toLight = rlVector3FNormalize(lights[i].Position - point);
             float reach = fminf(rlVector3FDistance(lights[i].Position, point) / lights[i].Range, 1);
             color = color * ((1 - reach * reach) * (1 - reach * reach));
         }
-        if (lights[i].Type == RLLT_SPOT)
+        if (lights[i].Type == RLLT_SPOT_LIGHT)
         {
             float outer = cosf(lights[i].Angle / 2 * RL_DEG2RAD), inner = cosf(lights[i].Angle / 2 * 0.8f * RL_DEG2RAD);
             color = color * fminf(fmaxf((rlVector3FDot(-toLight, direction) - outer) / (inner - outer), 0), 1);
@@ -2258,8 +2258,8 @@ static void TestLights()
     RLLight sun = rlMakeDirectionalLight(RLVector3F{ 0, 0, -2 }, WHITE);
     RLLight lamp = rlMakePointLight(RLPoint3F{ 1, 2, 3 }, 8, RED);
     RLLight spot = rlMakeSpotLight(RLPoint3F{ 1, 2, 3 }, RLVector3F{ 0, -1, 0 }, 9, 30, BLUE);
-    Check(sun.Type == RLLT_SUN && sun.Brightness == 1 && sun.Direction.Z == -2 && lamp.Type == RLLT_LAMP && lamp.Range == 8 && lamp.Position.Y == 2 && lamp.Color == RED
-        && spot.Type == RLLT_SPOT && spot.Angle == 30 && spot.Range == 9 && spot.Direction.Y == -1 && spot.Brightness == 1, "rlMakeDirectionalLight, rlMakePointLight and rlMakeSpotLight");
+    Check(sun.Type == RLLT_DIRECTIONAL_LIGHT && sun.Brightness == 1 && sun.Direction.Z == -2 && lamp.Type == RLLT_POINT_LIGHT && lamp.Range == 8 && lamp.Position.Y == 2 && lamp.Color == RED
+        && spot.Type == RLLT_SPOT_LIGHT && spot.Angle == 30 && spot.Range == 9 && spot.Direction.Y == -1 && spot.Brightness == 1, "rlMakeDirectionalLight, rlMakePointLight and rlMakeSpotLight");
 
     rlSetWindowSize(RLVector2F{ 320, 200 });
     RLMesh ball = MakeMesh(rlNewMeshDataSphere(1, 96, 192));
