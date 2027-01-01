@@ -90,7 +90,15 @@ local function link_sdl()
             libdirs { sdlDir .. "/lib/arm64" }
         filter {}
     elseif generating then
-        linkoptions { (os.outputof("pkg-config --libs sdl3")) }
+        -- Linkers on Linux need the libraries after reylib, so they can not all go into linkoptions
+        for option in os.outputof("pkg-config --libs sdl3"):gmatch("%S+") do
+            local name = option:match("^%-l(.+)")
+            if name then
+                links { name }
+            else
+                linkoptions { option }
+            end
+        end
         links { "m" }
     end
 end

@@ -838,7 +838,9 @@ static void TestWindow()
     rlSetWindowPosition(position);
     Check(rlGetWindowPosition() == position, "rlSetWindowPosition");
     rlEndFrame();
-    Check(rlWasWindowMoved(), "rlSetWindowPosition counts as a move");
+    // X11 only moves a hidden window when it is shown, so the event for it comes later
+    if (SDL_strcmp(SDL_GetCurrentVideoDriver(), "x11") != 0)
+        Check(rlWasWindowMoved(), "rlSetWindowPosition counts as a move");
 
     rlSetWindowOpacity(0.5f);
     Check(fabsf(SDL_GetWindowOpacity(window) - 0.5f) < 0.01f, "rlSetWindowOpacity");

@@ -1,0 +1,59 @@
+# Builds reylib on Linux and runs the tests there, with Vulkan on the processor
+name: Linux
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SDL_VERSION: 3.4.22
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install packages and premake
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ninja-build xvfb mesa-vulkan-drivers libvulkan1 libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libasound2-dev libpulse-dev libudev-dev libdbus-1-dev libwayland-dev wayland-protocols libegl-dev libdecor-0-dev
+          curl -fsSL https://github.com/premake/premake-core/releases/download/v5.0.0/premake-5.0.0-linux.tar.gz | tar xz
+          chmod +x premake5
+          ./premake5 --version
+
+      # Ubuntu 24.04 has no SDL3 package
+      - uses: actions/cache@v4
+        id: sdl
+        with:
+          path: ~/sdl3
+          key: sdl3-${{ env.SDL_VERSION }}-ubuntu-24.04-wayland
+
+      - name: Build SDL3
+        if: steps.sdl.outputs.cache-hit != 'true'
+        run: |
+          mkdir "$RUNNER_TEMP/sdl" && cd "$RUNNER_TEMP/sdl"
+          curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VERSION/SDL3-$SDL_VERSION.tar.gz | tar xz --strip-components=1
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/sdl3" -DCMAKE_INSTALL_LIBDIR=lib -DSDL_TESTS=OFF > cmake.log || { tail -40 cmake.log; exit 1; }
+          cmake --build build && cmake --install build > /dev/null
+
+      - name: Build
+        run: |
+          echo "PKG_CONFIG_PATH=$HOME/sdl3/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$HOME/sdl3/lib" >> "$GITHUB_ENV"
+          export PKG_CONFIG_PATH="$HOME/sdl3/lib/pkgconfig" LD_LIBRARY_PATH="$HOME/sdl3/lib"
+          ./premake5 gmake
+          make -C build -j4
+
+      - name: Maths test
+        if: ${{ !cancelled() }}
+        run: cd bin/x64/Debug && ./math_test
+
+      - name: API test
+        if: ${{ !cancelled() }}
+        run: cd bin/x64/Debug && SDL_AUDIO_DRIVER=dummy xvfb-run -a -s "-screen 0 1280x1024x24" ./api_test
