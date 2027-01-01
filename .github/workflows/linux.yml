@@ -22,7 +22,7 @@ jobs:
       - name: Install packages and premake
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q ninja-build xvfb mesa-vulkan-drivers libvulkan1 libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libasound2-dev libpulse-dev libudev-dev libdbus-1-dev
+          sudo apt-get install -y -q ninja-build xvfb mesa-vulkan-drivers libvulkan1 libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libasound2-dev libpulse-dev libudev-dev libdbus-1-dev libwayland-dev wayland-protocols libegl-dev libdecor-0-dev openbox weston
           curl -fsSL https://github.com/premake/premake-core/releases/download/v5.0.0/premake-5.0.0-linux.tar.gz | tar xz
           chmod +x premake5
           ./premake5 --version
@@ -32,7 +32,7 @@ jobs:
         id: sdl
         with:
           path: ~/sdl3
-          key: sdl3-${{ env.SDL_VERSION }}-ubuntu-24.04
+          key: sdl3-${{ env.SDL_VERSION }}-ubuntu-24.04-wayland
 
       - name: Build SDL3
         if: steps.sdl.outputs.cache-hit != 'true'
@@ -66,7 +66,7 @@ jobs:
             cp -r "$GITHUB_WORKSPACE" "/tmp/$1" && cd "/tmp/$1" && rm -rf build bin && ./premake5 gmake $4 > /dev/null
             make -C build -j2 config=$2 $5 > build.log 2>&1 || tail -15 build.log
             echo "BUILD $1 warnings=$(grep -c 'warning:' build.log)"; grep -m5 'warning:' build.log || true
-            cd bin/x64/$3 && ldd api_test | grep -i "reylib\|sdl" ; ./math_test | tail -1; xvfb-run -a -s "-screen 0 1280x1024x24" ./api_test > api.log 2>&1; echo "RESULT $1 exit $? ok=$(grep -c '^ok' api.log)"; grep FAIL api.log || tail -2 api.log
+            cd bin/x64/$3 && ldd api_test | grep -i "reylib\|sdl" ; ./math_test | tail -1; xvfb-run -a -s "-screen 0 1280x1024x24" ./api_test > api.log 2>&1 && code=0 || code=$?; echo "RESULT $1 exit $code ok=$(grep -c '^ok' api.log)"; grep FAIL api.log || tail -2 api.log
           }
           (one release release_x64 Release "" "") > /tmp/1.log 2>&1 &
           (one shared debug_x64 Debug --shared "") > /tmp/2.log 2>&1 &
@@ -77,7 +77,17 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           gcc -w tmp/sv.c -Iinclude -Isrc -Iexternal -Iexamples/shaders -Lbin/x64/Debug -lreylib $(pkg-config --cflags --libs sdl3) -lm -o sv
-          SDL_AUDIO_DRIVER=dummy xvfb-run -a ./sv shaders.png
+          export SDL_AUDIO_DRIVER=dummy
+          xvfb-run -a ./sv shaders.png
+          gcc -w tmp/shown.c -Iinclude -Lbin/x64/Debug -lreylib $(pkg-config --cflags --libs sdl3) -lm -o shown
+          echo "SHOWN -- x11"; xvfb-run -a ./shown || true
+          echo "SHOWN -- x11 with openbox"; xvfb-run -a sh -c 'openbox & sleep 2; ./shown' || true
+          export XDG_RUNTIME_DIR=/tmp/run; mkdir -p -m 700 $XDG_RUNTIME_DIR
+          weston --backend=headless-backend.so --socket=wl --width=1280 --height=1024 > weston.log 2>&1 &
+          sleep 3; export WAYLAND_DISPLAY=wl SDL_VIDEO_DRIVER=wayland
+          echo "SHOWN -- wayland"; timeout 30 ./shown || echo "SHOWN code $?"
+          ./sv wayland.png || true
+          cd bin/x64/Debug; timeout 100 ./api_test > wl.log 2>&1 || echo "WAYLAND code $?"; echo "WAYLAND ok=$(grep -c '^ok' wl.log)"; grep FAIL wl.log; tail -3 wl.log
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with: { name: pictures, path: "*.png" }
