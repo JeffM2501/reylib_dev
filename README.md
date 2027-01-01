@@ -331,7 +331,7 @@ rlDestroyShader(gray);
 - A `VertexMain` can move vertices, for waves and wind. `RL_TEXTURE` adds more textures, such as noise. All of it is explained in `reylib_shader.hlsl`.
 - With `gray.rlshader` as the output the tool makes a file. Load it with `rlLoadShader` from the optional `reylib_io_shader.h`.
 - For an effect on the whole picture, draw it to a render target first, and then the texture of that with the shader.
-- One compiled shader works with Direct3D 12, Vulkan and Metal. Metal has not been tested yet.
+- One compiled shader works with Direct3D 12, Vulkan and Metal.
 
 `examples/shaders` has water, things that dissolve, and an old television.
 
@@ -363,7 +363,9 @@ reylib builds with [premake 5](https://premake.github.io/download) (5.0.0-beta4 
 
 The first run downloads the official SDL3 development package into `external`. To use your own copy, run `premake5 vs2022 --sdl3=PATH`.
 
-**Linux and macOS** (not tested yet): install SDL3 and pkg-config, then run `premake5 gmake2` and `make -C build`.
+**macOS**: run `brew install sdl3 pkgconf premake`, then `premake5 gmake` and `make -C build`.
+
+**Linux** (not tested yet): install SDL3 and pkg-config, then run `premake5 gmake` and `make -C build`.
 
 Add `--shared` to the premake command to build a shared library. Programs that use it must define `REYLIB_USE_SHARED`.
 

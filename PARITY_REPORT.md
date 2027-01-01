@@ -21,9 +21,10 @@ First reviewed 2026-12-30 at commit `c831297`, against raylib **6.2** (`raylib.h
 | MSVC x64 with `--shared` | Builds, API test passes |
 | MinGW x64, Debug | Builds, API test passes on D3D12 and Vulkan |
 | MSVC ARM64 | Configured, not built: the ARM64 tools were not installed |
-| Linux, macOS | Configured to use the installed SDL3 through pkg-config, never run |
+| macOS 15 on Apple Silicon, Debug | Builds, API test passes with Metal, on a virtual Mac of GitHub |
+| Linux | Configured to use the installed SDL3 through pkg-config, never run |
 
-Still open: continuous integration for these targets.
+GitHub Actions runs the macOS build and its tests after every push, see `.github/workflows/macos.yml`. Still open: the same for the other targets.
 
 ## 2. API
 
@@ -92,7 +93,7 @@ It differs from `raymath` in three ways. `rlMatrixMultiply(a, b)` applies `b` fi
 
 `src/reylib_gpu.c` owns the SDL_GPU device and one batch, which holds 2D and 3D. Drawing calls record triangles, neighbouring draws with the same texture, blend mode and scissor are merged, and `rlEndFrame` uploads and draws them all. New 2D shapes only need to produce triangles for `rlGpuDrawTriangles`.
 
-- **Backends:** D3D12 and Vulkan passed the same 174 pixel checks, 29 of which compare a shape with its formula. Metal has a shader but has never been run.
+- **Backends:** D3D12 and Vulkan passed the same 174 pixel checks, 29 of which compare a shape with its formula. Metal passes the API test, which also compares many pictures.
 - **Antialiasing:** edges are smoothed with 4x multisampling where the GPU supports it, unless the app starts with `RLWF_NO_ANTIALIASING`. It does not smooth the inside of textures.
 - **Render targets:** the frame is a list of passes in the order they were recorded, so targets can be switched and reused at any point. Nothing has to be flipped. Unlike in raylib they can be multisampled, with a sample count for each target (`rlCreateRenderTargetMultisampled`).
 - **Alpha** is premultiplied inside the renderer: textures when they are created, vertex colours in the shader. New texture code must do the same. Custom shaders do not have to, `reylib_shader.hlsl` does it for them.
@@ -107,7 +108,7 @@ It differs from `raymath` in three ways. `rlMatrixMultiply(a, b)` applies `b` fi
 - **One function:** `PixelMain` says what the color of a pixel is, and `VertexMain` can move vertices. `reylib_shader.hlsl` takes care of shapes, text, meshes, bones and light, so the same shader works for all of them. In raylib a shader has to do that itself.
 - **Values are set by name**, without looking up their place first. The tool puts the names in the compiled shader. Every draw keeps the values it was recorded with.
 - **Checked** by drawing one of everything with a shader that changes nothing. On D3D12 and Vulkan the picture is the same, except for differences of 1 of 255. About 99,000 damaged files were loaded under AddressSanitizer without an error.
-- **Metal:** SPIRV-Cross translates the shaders, and the tool numbers the buffers the way SDL wants them. The numbers and names were checked, but no Mac has compiled or run the result yet.
+- **Metal:** SPIRV-Cross translates the shaders, and the tool numbers the buffers the way SDL wants them. On a virtual Mac, a shader that changes nothing gives exactly the same picture, and the shader example looks the same as on Windows except for 138 of 700,000 pixels.
 - **Limits:** 4096 bytes of values and 7 textures for each shader, and textures only in `PixelMain`. Materials have no shader of their own, use `rlBeginShader` around the mesh.
 
 ### 3D

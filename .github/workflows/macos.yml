@@ -3,7 +3,6 @@ name: macOS
 
 on:
   push:
-    branches: [main, macos-test]
   pull_request:
   workflow_dispatch:
 
@@ -28,7 +27,7 @@ jobs:
       - name: Build
         run: |
           ./premake5 gmake
-          make -C build -j4 config=debug_arm64
+          make -C build -j4
 
       - name: Maths test
         if: ${{ !cancelled() }}
@@ -57,14 +56,3 @@ jobs:
           sys.exit(failed)
           PY
           python3 shaders.py
-
-      - name: Temporary measurements
-        if: ${{ !cancelled() }}
-        run: |
-          F="-Iinclude -Isrc -Iexternal -Iexamples/shaders $(pkg-config --cflags --libs sdl3) -Lbin/ARM64/Debug -lreylib"
-          clang -w tmp/fps.c $F -o fps && ./fps && ./fps
-          clang -w tmp/sv.c $F -o sv && ./sv shaders.png
-          for i in 1 2 3 4 5; do (cd bin/ARM64/Debug; ./api_test | grep -E "FAIL|took|failed"); done
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with: { name: pictures, path: "*.png" }
