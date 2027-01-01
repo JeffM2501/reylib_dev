@@ -18,8 +18,8 @@ The reylib API is also designed to be modular and make it easy to include only t
 Features
 --------
   - C17 
-  - Optional C++ extensions for common strucures
-  - Uses the SDL3 backend for cross plaform compatability
+  - Optional C++ extensions for common structures
+  - Uses the SDL3 backend for cross platform compatibility
   - Draws with the SDL3 GPU API (Vulkan, Direct3D 12 and Metal)
   - Supports callback and game loop application styles
   - Prefixes to prevent conflicts
