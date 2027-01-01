@@ -53,7 +53,9 @@ extern "C" {            // Prevents name mangling of functions
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
 #pragma GCC diagnostic ignored "-Wunused-value"
+#if !defined(__clang__)
 #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
 #elif defined(_MSC_VER)
 #pragma warning(push, 0)
 #pragma warning(disable: 4456 4457 4505 4701 4703)

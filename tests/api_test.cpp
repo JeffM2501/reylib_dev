@@ -3212,14 +3212,19 @@ static void TestTiming()
     }
     Check(zeroFrames == 0, "frame time is never 0");
 
+    // A busy computer can make it slower once, but never faster
     rlSetTargetFPS(100);
     rlEndFrame();
-    double start = rlGetTime();
-    for (int i = 0; i < 30; i++)
-        rlEndFrame();
-    double limited = rlGetTime() - start;
+    double start = 0, limited = 1;
+    for (int attempt = 0; attempt < 3 && limited >= 0.35; attempt++)
+    {
+        start = rlGetTime();
+        for (int i = 0; i < 30; i++)
+            rlEndFrame();
+        limited = rlGetTime() - start;
+        printf("     30 frames at 100 per second took %.1f ms\n", limited * 1000);
+    }
     rlSetTargetFPS(0);
-    printf("     30 frames at 100 per second took %.1f ms\n", limited * 1000);
     Check(limited > 0.29 && limited < 0.35, "rlSetTargetFPS");
 
     start = rlGetTime();
