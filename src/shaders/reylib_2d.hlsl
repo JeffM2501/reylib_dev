@@ -50,6 +50,12 @@ FragmentInput VertexMain(VertexInput input)
 
 float4 FragmentMain(FragmentInput input) : SV_Target0
 {
+    return Texture.Sample(TextureSampler, clamp(input.TexCoord, input.TextureArea.xy, input.TextureArea.zw)) * input.Color;
+}
+
+// The same for triangles that have a texture with mipmaps. Meshes do not need this, as nothing is limited there.
+float4 MipmapMain(FragmentInput input) : SV_Target0
+{
     float2 texCoord = clamp(input.TexCoord, input.TextureArea.xy, input.TextureArea.zw);
     // The limit must not change which mipmap is used, so that is chosen from the original TexCoord
     return Texture.SampleGrad(TextureSampler, texCoord, ddx(input.TexCoord), ddy(input.TexCoord)) * input.Color;
@@ -59,6 +65,14 @@ float4 FragmentMain(FragmentInput input) : SV_Target0
 float4 CutoutMain(FragmentInput input) : SV_Target0
 {
     float4 color = FragmentMain(input);
+    if (color.a < 0.5f / 255.0f)
+        discard;
+    return color;
+}
+
+float4 MipmapCutoutMain(FragmentInput input) : SV_Target0
+{
+    float4 color = MipmapMain(input);
     if (color.a < 0.5f / 255.0f)
         discard;
     return color;

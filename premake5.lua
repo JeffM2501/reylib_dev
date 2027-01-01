@@ -103,6 +103,19 @@ local function link_sdl()
     end
 end
 
+-- All programs are in the same folder, so this only has to happen once
+local function copy_sdl()
+    if sdlDir then
+        filter "platforms:x64"
+            postbuildcommands { '{COPYFILE} "' .. sdlDir .. '/lib/x64/SDL3.dll" "%{cfg.targetdir}"' }
+        filter "platforms:x86"
+            postbuildcommands { '{COPYFILE} "' .. sdlDir .. '/lib/x86/SDL3.dll" "%{cfg.targetdir}"' }
+        filter "platforms:ARM64"
+            postbuildcommands { '{COPYFILE} "' .. sdlDir .. '/lib/arm64/SDL3.dll" "%{cfg.targetdir}"' }
+        filter {}
+    end
+end
+
 -- Everything a program that uses reylib needs
 local function reylib_program()
     kind "ConsoleApp"
@@ -112,16 +125,6 @@ local function reylib_program()
 
     if _OPTIONS["shared"] then
         defines { "REYLIB_USE_SHARED" }
-    end
-
-    if sdlDir then
-        filter "platforms:x64"
-            postbuildcommands { '{COPYFILE} "' .. sdlDir .. '/lib/x64/SDL3.dll" "%{cfg.targetdir}"' }
-        filter "platforms:x86"
-            postbuildcommands { '{COPYFILE} "' .. sdlDir .. '/lib/x86/SDL3.dll" "%{cfg.targetdir}"' }
-        filter "platforms:ARM64"
-            postbuildcommands { '{COPYFILE} "' .. sdlDir .. '/lib/arm64/SDL3.dll" "%{cfg.targetdir}"' }
-        filter {}
     end
 end
 
@@ -189,6 +192,9 @@ project "reylib"
     else
         kind "StaticLib"
     end
+    copy_sdl()
+
+group "examples"
 
 project "basic_window"
     language "C"
@@ -209,11 +215,52 @@ project "model_viewer"
     reylib_program()
     debugdir "%{cfg.targetdir}"
 
+-- In the folder with the same name, as a solution can not have both next to each other
+group "examples/shaders"
+
 project "shaders"
     language "C"
-    files { "examples/shaders/*.c", "examples/shaders/*.h" }
+    files { "examples/shaders/shaders.c", "examples/shaders/water.h", "examples/shaders/dissolve.h", "examples/shaders/old_screen.h" }
     reylib_program()
     debugdir "%{cfg.targetdir}"
+
+-- Every .c file in these folders is a program of its own, called for example core_input_keys.
+-- To add one, put the file there and run premake again.
+for _, category in ipairs { "core", "shapes", "textures", "text", "models", "shaders", "audio" } do
+    group("examples/" .. category)
+
+    local sources = os.matchfiles("examples/" .. category .. "/*.c")
+    table.sort(sources)
+    for _, source in ipairs(sources) do
+        -- This one is above
+        if source ~= "examples/shaders/shaders.c" then
+            project(category .. "_" .. path.getbasename(source))
+                language "C"
+                files { source, "examples/examples.h" }
+
+                -- The headers next to it that it uses, and the shaders they are made from
+                for name in io.readfile(source):gmatch('#include "([%w_]+)%.h"') do
+                    local file = "examples/" .. category .. "/" .. name
+                    if os.isfile(file .. ".h") then
+                        files { file .. ".h" }
+                    end
+                    if os.isfile(file .. ".hlsl") and _ACTION and _ACTION:startswith("vs") then
+                        files { file .. ".hlsl" }
+                    end
+                end
+                filter "files:**.hlsl"
+                    buildaction "None"
+                filter {}
+
+                includedirs { "examples" }
+                reylib_program()
+                debugdir "%{cfg.targetdir}"
+                dependson { "basic_window" }    -- It copies the resources
+        end
+    end
+end
+
+group "tests"
 
 project "api_test"
     language "C++"
@@ -227,3 +274,5 @@ project "math_test"
     files { "tests/math_test.cpp" }
     reylib_program()
     debugdir "%{cfg.targetdir}"
+
+group ""

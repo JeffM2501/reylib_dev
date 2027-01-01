@@ -230,6 +230,146 @@ static RLTexture rlIoFontMakeTexture(const stbtt_fontinfo* info, float scale, RL
     return texture;
 }
 
+// How far the right glyph of a pair moves
+typedef struct RLIoFontPair
+{
+    int Advance;
+    bool IsFound;   // No other table can change it
+}RLIoFontPair;
+
+// Does what stbtt_GetGlyphKernAdvance does for the newer tables, for all pairs with the same left glyph.
+// What only depends on the left glyph is then looked up once, which is most of the work.
+static void rlIoFontReadPairs(const stbtt_fontinfo* info, int left, const int* rights, uint32_t count, RLIoFontPair* pairs)
+{
+    unsigned char* data = info->data + info->gpos;
+    if (!info->gpos || ttUSHORT(data) != 1 || ttUSHORT(data + 2) > 1)
+        return;
+
+    unsigned char* lookups = data + ttUSHORT(data + 8);
+    int lookupCount = ttUSHORT(lookups);
+    for (int i = 0; i < lookupCount; i++)
+    {
+        unsigned char* lookup = lookups + ttUSHORT(lookups + 2 + 2 * i);
+        int type = ttUSHORT(lookup);
+        int tableCount = ttUSHORT(lookup + 4);
+        if (type != 2 && type != 9)     // Pairs, and tables that are somewhere else
+            continue;
+
+        for (int j = 0; j < tableCount; j++)
+        {
+            unsigned char* table = lookup + ttUSHORT(lookup + 6 + 2 * j);
+            if (type == 9)
+            {
+                if (ttUSHORT(table) != 1 || ttUSHORT(table + 2) != 2)
+                    continue;
+                table += ttULONG(table + 4);
+            }
+
+            int coverage = stbtt__GetCoverageIndex(table + ttUSHORT(table + 2), left);
+            if (coverage == -1)
+                continue;
+
+            // Only tables that do nothing but move the right glyph are supported
+            int format = ttUSHORT(table);
+            int leftValues = ttUSHORT(table + 4);
+            if ((format != 1 && format != 2) || (leftValues != 4 && leftValues != 68) || ttUSHORT(table + 6) != 0)
+                return;
+            int valueSize = leftValues == 68 ? 4 : 2;
+
+            if (format == 1)
+            {
+                // A sorted list of right glyphs
+                if (coverage >= ttUSHORT(table + 8))
+                    return;
+
+                unsigned char* list = table + ttUSHORT(table + 10 + 2 * coverage);
+                int listCount = ttUSHORT(list);
+                for (uint32_t k = 0; k < count; k++)
+                {
+                    int first = 0, last = pairs[k].IsFound ? -1 : listCount - 1;
+                    while (first <= last)
+                    {
+                        int middle = (first + last) / 2;
+                        unsigned char* entry = list + 2 + (2 + valueSize) * middle;
+                        int glyph = ttUSHORT(entry);
+                        if (rights[k] < glyph)
+                            last = middle - 1;
+                        else if (rights[k] > glyph)
+                            first = middle + 1;
+                        else
+                        {
+                            pairs[k].Advance = ttSHORT(entry + 2);
+                            pairs[k].IsFound = true;
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            // Every glyph is in a class, and there is a number for every pair of classes. This has an answer for all pairs.
+            int leftClass = stbtt__GetGlyphClass(table + ttUSHORT(table + 8), left);
+            int rightClassCount = ttUSHORT(table + 14);
+            if (leftClass < 0 || leftClass >= ttUSHORT(table + 12))
+                return;
+
+            unsigned char* values = table + 16 + valueSize * (leftClass * rightClassCount);
+            for (uint32_t k = 0; k < count; k++)
+            {
+                if (pairs[k].IsFound)
+                    continue;
+
+                int rightClass = stbtt__GetGlyphClass(table + ttUSHORT(table + 10), rights[k]);
+                if (rightClass >= 0 && rightClass < rightClassCount)
+                    pairs[k].Advance = ttSHORT(values + valueSize * rightClass);
+            }
+            return;
+        }
+    }
+}
+
+// The same for the older table, a sorted list of pairs. It is only used for pairs that do not move in the newer ones.
+static void rlIoFontReadOldPairs(const stbtt_fontinfo* info, int left, const int* rights, uint32_t count, RLIoFontPair* pairs)
+{
+    unsigned char* data = info->data + info->kern;
+    if (!info->kern || ttUSHORT(data + 2) < 1 || ttUSHORT(data + 8) != 1)
+        return;
+
+    // Those of the left glyph are next to each other
+    unsigned char* list = data + 18;
+    int first = 0, end = ttUSHORT(data + 10);
+    int last = end;
+    while (first < last)
+    {
+        int middle = (first + last) / 2;
+        if (ttUSHORT(list + middle * 6) < left)
+            first = middle + 1;
+        else
+            last = middle;
+    }
+    while (last < end && ttUSHORT(list + last * 6) == left)
+        last++;
+
+    for (uint32_t k = 0; first < last && k < count; k++)
+    {
+        int from = first, to = pairs[k].Advance == 0 ? last - 1 : -1;
+        while (from <= to)
+        {
+            int middle = (from + to) / 2;
+            int glyph = ttUSHORT(list + middle * 6 + 2);
+            if (rights[k] < glyph)
+                to = middle - 1;
+            else if (rights[k] > glyph)
+                from = middle + 1;
+            else
+            {
+                pairs[k].Advance = ttSHORT(list + middle * 6 + 4);
+                break;
+            }
+        }
+    }
+}
+
 static void rlIoFontLoadKernings(const stbtt_fontinfo* info, float scale, RLFont* font, const int* glyphIndices)
 {
     if (!info->kern && !info->gpos)
@@ -239,13 +379,17 @@ static void rlIoFontLoadKernings(const stbtt_fontinfo* info, float scale, RLFont
     while (glyphCount < font->GlyphCount && font->Glyphs[glyphCount].Codepoint < RL_IO_FONT_KERNING_END)
         glyphCount++;
 
+    RLIoFontPair* pairs = (RLIoFontPair*)rlMemAlloc((glyphCount + (size_t)1) * sizeof(RLIoFontPair));
     uint32_t capacity = 0;
-    for (uint32_t left = 0; left < glyphCount; left++)
+    for (uint32_t left = 0; pairs && left < glyphCount; left++)
     {
+        memset(pairs, 0, glyphCount * sizeof(RLIoFontPair));
+        rlIoFontReadPairs(info, glyphIndices[left], glyphIndices, glyphCount, pairs);
+        rlIoFontReadOldPairs(info, glyphIndices[left], glyphIndices, glyphCount, pairs);
+
         for (uint32_t right = 0; right < glyphCount; right++)
         {
-            int advance = stbtt_GetGlyphKernAdvance(info, glyphIndices[left], glyphIndices[right]);
-            if (advance == 0)
+            if (pairs[right].Advance == 0)
                 continue;
 
             if (font->KerningCount == capacity)
@@ -253,7 +397,10 @@ static void rlIoFontLoadKernings(const stbtt_fontinfo* info, float scale, RLFont
                 uint32_t newCapacity = capacity ? capacity * 2 : 256;
                 RLKerning* kernings = (RLKerning*)rlMemRealloc(font->Kernings, newCapacity * sizeof(RLKerning));
                 if (!kernings)
+                {
+                    rlMemFree(pairs);
                     return;
+                }
 
                 font->Kernings = kernings;
                 capacity = newCapacity;
@@ -263,9 +410,10 @@ static void rlIoFontLoadKernings(const stbtt_fontinfo* info, float scale, RLFont
             RLKerning* kerning = &font->Kernings[font->KerningCount++];
             kerning->Left = font->Glyphs[left].Codepoint;
             kerning->Right = font->Glyphs[right].Codepoint;
-            kerning->Advance = (float)advance * scale;
+            kerning->Advance = (float)pairs[right].Advance * scale;
         }
     }
+    rlMemFree(pairs);
 }
 
 #if defined(__cplusplus)

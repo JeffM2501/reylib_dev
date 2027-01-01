@@ -41,7 +41,7 @@ void rlDestroyImage(RLImage image)
 
 static uint8_t* GetPixel(const RLImage* image, uint32_t x, uint32_t y)
 {
-    uint32_t pixelSize = rlGetPixelFormatSize(image->Format);
+    uint32_t pixelSize = GetPixelSize(image->Format);
     if (!image->Pixels || pixelSize == 0 || x >= image->Width || y >= image->Height)
         return NULL;
 
@@ -63,17 +63,5 @@ void rlSetImagePixel(RLImage image, uint32_t x, uint32_t y, RLColor color)
 
 uint32_t rlGetPixelFormatSize(RLPixelFormat format)
 {
-    switch (format)
-    {
-    case RLPF_GRAY8:
-        return 1;
-    case RLPF_GRAY_ALPHA8:
-        return 2;
-    case RLPF_RGB8:
-        return 3;
-    case RLPF_RGBA8:
-        return 4;
-    default:
-        return 0;
-    }
+    return GetPixelSize(format);
 }

@@ -40,12 +40,28 @@ vertex FragmentInput VertexMain(VertexInput input [[stage_in]], constant VertexU
 fragment float4 FragmentMain(FragmentInput input [[stage_in]], texture2d<float> Texture [[texture(0)]], sampler TextureSampler [[sampler(0)]])
 {
     float2 texCoord = clamp(input.TexCoord, input.TextureArea.xy, input.TextureArea.zw);
-    // The limit must not change which mipmap is used, so that is chosen from the original TexCoord
-    return Texture.sample(TextureSampler, texCoord, gradient2d(dfdx(input.TexCoord), dfdy(input.TexCoord))) * input.Color;
+    return Texture.sample(TextureSampler, texCoord) * input.Color;
 }
 
 // For 3D. Pixels that can not be seen do not hide what is behind them.
 fragment float4 CutoutMain(FragmentInput input [[stage_in]], texture2d<float> Texture [[texture(0)]], sampler TextureSampler [[sampler(0)]])
+{
+    float2 texCoord = clamp(input.TexCoord, input.TextureArea.xy, input.TextureArea.zw);
+    float4 color = Texture.sample(TextureSampler, texCoord) * input.Color;
+    if (color.a < 0.5 / 255.0)
+        discard_fragment();
+    return color;
+}
+
+// The same for triangles that have a texture with mipmaps. Meshes do not need this, as nothing is limited there.
+fragment float4 MipmapMain(FragmentInput input [[stage_in]], texture2d<float> Texture [[texture(0)]], sampler TextureSampler [[sampler(0)]])
+{
+    float2 texCoord = clamp(input.TexCoord, input.TextureArea.xy, input.TextureArea.zw);
+    // The limit must not change which mipmap is used, so that is chosen from the original TexCoord
+    return Texture.sample(TextureSampler, texCoord, gradient2d(dfdx(input.TexCoord), dfdy(input.TexCoord))) * input.Color;
+}
+
+fragment float4 MipmapCutoutMain(FragmentInput input [[stage_in]], texture2d<float> Texture [[texture(0)]], sampler TextureSampler [[sampler(0)]])
 {
     float2 texCoord = clamp(input.TexCoord, input.TextureArea.xy, input.TextureArea.zw);
     float4 color = Texture.sample(TextureSampler, texCoord, gradient2d(dfdx(input.TexCoord), dfdy(input.TexCoord))) * input.Color;

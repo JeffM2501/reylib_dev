@@ -24,8 +24,16 @@ typedef struct Painter
     const RLTexture* Texture;
     const RLImage* Source;
     uint32_t PixelSize;
+    uint32_t SourcePixelSize;
     float TextureArea[4];
 }Painter;
+
+// The usual way, which has to be fast
+static inline void BlendPixelAlpha(uint8_t* pixel, RLPixelFormat format, MixVector color)
+{
+    MixVector below = ToMixVector(ReadPixel(pixel, format));
+    WritePixel(pixel, format, FromMixVector(AddMix(MultiplyMix(below, MakeMix(1 - GetMixAlpha(color))), color)));
+}
 
 static void BlendPixel(uint8_t* pixel, RLPixelFormat format, RLBlendMode mode, MixColor color)
 {
@@ -35,6 +43,12 @@ static void BlendPixel(uint8_t* pixel, RLPixelFormat format, RLBlendMode mode, M
         // Also keeps the hidden colors of transparent pixels
         if (color.A <= 0 && color.R <= 0 && color.G <= 0 && color.B <= 0)
             return;
+
+        if (mode == RLBM_ALPHA)
+        {
+            BlendPixelAlpha(pixel, format, LoadMix(&color));
+            return;
+        }
 
         MixColor below = ToMixColor(ReadPixel(pixel, format));
         float rest = 1 - color.A;
@@ -61,10 +75,6 @@ static void BlendPixel(uint8_t* pixel, RLPixelFormat format, RLBlendMode mode, M
             break;
 
         default:
-            result.R = below.R * rest + color.R;
-            result.G = below.G * rest + color.G;
-            result.B = below.B * rest + color.B;
-            result.A = below.A * rest + color.A;
             break;
         }
     }
@@ -80,7 +90,7 @@ static uint32_t WrapPosition(double position, uint32_t size, RLTextureWrap wrap)
 {
     if (wrap == RLTW_REPEAT || wrap == RLTW_MIRROR)
     {
-        double repeats = floor(position / size);
+        double repeats = (double)FloorToInteger(position / size);
         position -= repeats * size;
         if (wrap == RLTW_MIRROR && fmod(repeats, 2) != 0)
             position = size - 1 - position;
@@ -92,14 +102,14 @@ static uint32_t WrapPosition(double position, uint32_t size, RLTextureWrap wrap)
     return position >= size - 1 ? size - 1 : (uint32_t)position;
 }
 
-static MixColor ReadTexture(const Painter* painter, double x, double y)
+static RLColor ReadTexture(const Painter* painter, double x, double y)
 {
     const RLImage* source = painter->Source;
     uint32_t column = WrapPosition(x, source->Width, painter->Texture->Wrap);
     uint32_t row = WrapPosition(y, source->Height, painter->Texture->Wrap);
 
     size_t index = (size_t)row * source->Width + column;
-    return ToMixColor(ReadPixel((const uint8_t*)source->Pixels + index * rlGetPixelFormatSize(source->Format), source->Format));
+    return ReadPixel((const uint8_t*)source->Pixels + index * painter->SourcePixelSize, source->Format);
 }
 
 static MixColor MixColors(MixColor a, MixColor b, float amount)
@@ -108,28 +118,41 @@ static MixColor MixColors(MixColor a, MixColor b, float amount)
     return (MixColor){ a.R * rest + b.R * amount, a.G * rest + b.G * amount, a.B * rest + b.B * amount, a.A * rest + b.A * amount };
 }
 
-static MixColor SampleTexture(const Painter* painter, double u, double v)
+static MixVector MixPixels(RLColor a, RLColor b, float amount)
+{
+    return AddMix(MultiplyMix(ToMixVector(a), MakeMix(1 - amount)), MultiplyMix(ToMixVector(b), MakeMix(amount)));
+}
+
+// Returns true if it is exactly one pixel of the texture, which is then in single. Otherwise it is in mixed.
+static bool SampleTexture(const Painter* painter, double u, double v, RLColor* single, MixVector* mixed)
 {
     u = SDL_clamp(u, (double)painter->TextureArea[0], (double)painter->TextureArea[2]) * painter->Source->Width;
     v = SDL_clamp(v, (double)painter->TextureArea[1], (double)painter->TextureArea[3]) * painter->Source->Height;
 
     if (painter->Texture->Filter == RLTF_NEAREST)
-        return ReadTexture(painter, floor(u), floor(v));
+    {
+        *single = ReadTexture(painter, (double)FloorToInteger(u), (double)FloorToInteger(v));
+        return true;
+    }
 
     // Between the middles of four pixels. The steps are as fine as those of GPUs, so that the original size has no blur.
-    double x = floor((u - 0.5) * PIXEL_PARTS + 0.5) / PIXEL_PARTS;
-    double y = floor((v - 0.5) * PIXEL_PARTS + 0.5) / PIXEL_PARTS;
-    double left = floor(x);
-    double top = floor(y);
+    double x = (double)FloorToInteger((u - 0.5) * PIXEL_PARTS + 0.5) / PIXEL_PARTS;
+    double y = (double)FloorToInteger((v - 0.5) * PIXEL_PARTS + 0.5) / PIXEL_PARTS;
+    double left = (double)FloorToInteger(x);
+    double top = (double)FloorToInteger(y);
     float amountX = (float)(x - left);
     float amountY = (float)(y - top);
 
     if (amountX == 0 && amountY == 0)
-        return ReadTexture(painter, left, top);
+    {
+        *single = ReadTexture(painter, left, top);
+        return true;
+    }
 
-    MixColor above = MixColors(ReadTexture(painter, left, top), ReadTexture(painter, left + 1, top), amountX);
-    MixColor below = MixColors(ReadTexture(painter, left, top + 1), ReadTexture(painter, left + 1, top + 1), amountX);
-    return MixColors(above, below, amountY);
+    MixVector above = MixPixels(ReadTexture(painter, left, top), ReadTexture(painter, left + 1, top), amountX);
+    MixVector below = MixPixels(ReadTexture(painter, left, top + 1), ReadTexture(painter, left + 1, top + 1), amountX);
+    *mixed = AddMix(MultiplyMix(above, MakeMix(1 - amountY)), MultiplyMix(below, MakeMix(amountY)));
+    return false;
 }
 
 //----------------------------------------------------------------------------------
@@ -167,21 +190,73 @@ static int64_t DivideDown(int64_t value, int64_t divisor)
     return value % divisor < 0 ? result - 1 : result;
 }
 
-// Leaves the pixels of a row that are on the inner side
-static void LimitRow(const Edge* edge, int64_t middleY, int64_t* first, int64_t* last)
+// Where the pixels of a row begin or end at an edge. Going to the next row only needs additions, divisions are slow.
+typedef struct EdgeRow
 {
+    int64_t Divisor;
+    int64_t Place, Rest;            // The value of the edge divided by the divisor, without rounding
+    int64_t PlaceStep, RestStep;    // What they change in every row
+    bool IsFirst;
+}EdgeRow;
+
+static EdgeRow MakeEdgeRow(const Edge* edge, int64_t middleY)
+{
+    EdgeRow row = { 0 };
+    row.IsFirst = edge->Step > 0;
+    row.Divisor = SDL_max(1, row.IsFirst ? edge->Step : -edge->Step);
+
     int64_t value = GetEdgeValue(edge, PIXEL_PARTS / 2, middleY) - edge->Bias;
-    if (edge->Step > 0)
-        *first = SDL_max(*first, -DivideDown(value, edge->Step));
-    else if (edge->Step < 0)
-        *last = SDL_min(*last, DivideDown(value, -edge->Step));
-    else if (value < 0)
-        *last = *first - 1;
+    row.Place = DivideDown(value, row.Divisor);
+    row.Rest = value - row.Place * row.Divisor;
+
+    int64_t step = edge->DirectionX * PIXEL_PARTS;
+    row.PlaceStep = DivideDown(step, row.Divisor);
+    row.RestStep = step - row.PlaceStep * row.Divisor;
+    return row;
+}
+
+// Leaves the pixels of a row that are on the inner side, and goes to the next row
+static inline void LimitRow(const Edge* edge, EdgeRow* row, int64_t* first, int64_t* last)
+{
+    if (edge->Step == 0)
+    {
+        if (row->Place < 0)
+            *last = *first - 1;
+    }
+    else if (row->IsFirst)
+        *first = SDL_max(*first, -row->Place);
+    else
+        *last = SDL_min(*last, row->Place);
+
+    row->Place += row->PlaceStep;
+    row->Rest += row->RestStep;
+    if (row->Rest >= row->Divisor)
+    {
+        row->Place++;
+        row->Rest -= row->Divisor;
+    }
 }
 
 static bool IsSameColor(MixColor a, MixColor b)
 {
     return a.R == b.R && a.G == b.G && a.B == b.B && a.A == b.A;
+}
+
+static void FillPixels(uint8_t* pixel, RLPixelFormat format, size_t count, RLColor color)
+{
+    uint32_t pixelSize = GetPixelSize(format);
+    size_t size = count * pixelSize;
+    size_t filled = SDL_min(count, 8) * pixelSize;
+    for (size_t i = 0; i < filled; i += pixelSize)
+        WritePixel(pixel + i, format, color);
+
+    // Copies what is already there, twice as much every time
+    while (filled < size)
+    {
+        size_t part = SDL_min(filled, size - filled);
+        SDL_memcpy(pixel + filled, pixel, part);
+        filled += part;
+    }
 }
 
 static void DrawTriangle(const Painter* painter, const Corner* a, const Corner* b, const Corner* c)
@@ -209,30 +284,43 @@ static void DrawTriangle(const Painter* painter, const Corner* a, const Corner* 
     top = SDL_max(top, target->Area.y);
     bottom = SDL_min(bottom, target->Area.y + target->Area.h - 1);
 
-    bool isPlain = !painter->Source && IsSameColor(a->Color, b->Color) && IsSameColor(a->Color, c->Color);
+    bool isOneColor = IsSameColor(a->Color, b->Color) && IsSameColor(a->Color, c->Color);
+    bool isPlain = !painter->Source && isOneColor;
     bool isCovering = isPlain && (target->Blend == RLBM_REPLACE || (target->Blend == RLBM_ALPHA && a->Color.A >= 1));
     RLPixelFormat format = target->Image.Format;
     RLColor plain = FromMixColor(a->Color);
+
+    // Opaque pixels of a texture that is not tinted are only copied
+    bool canCopy = isOneColor && a->Color.R == 1 && a->Color.G == 1 && a->Color.B == 1 && a->Color.A == 1 && (target->Blend == RLBM_REPLACE || target->Blend == RLBM_ALPHA);
+
+    const MixVector colorA = LoadMix(&a->Color);
+    const MixVector changeB = SubtractMix(LoadMix(&b->Color), colorA);
+    const MixVector changeC = SubtractMix(LoadMix(&c->Color), colorA);
+
+    int64_t topMiddle = top * PIXEL_PARTS + PIXEL_PARTS / 2;
+    EdgeRow rowA = MakeEdgeRow(&edgeA, topMiddle);
+    EdgeRow rowB = MakeEdgeRow(&edgeB, topMiddle);
+    EdgeRow rowC = MakeEdgeRow(&edgeC, topMiddle);
 
     for (int64_t y = top; y <= bottom; y++)
     {
         int64_t middleY = y * PIXEL_PARTS + PIXEL_PARTS / 2;
         int64_t first = target->Area.x;
         int64_t last = first + target->Area.w - 1;
-        LimitRow(&edgeA, middleY, &first, &last);
-        LimitRow(&edgeB, middleY, &first, &last);
-        LimitRow(&edgeC, middleY, &first, &last);
+        LimitRow(&edgeA, &rowA, &first, &last);
+        LimitRow(&edgeB, &rowB, &first, &last);
+        LimitRow(&edgeC, &rowC, &first, &last);
         if (first > last)
             continue;
 
         uint8_t* pixel = (uint8_t*)target->Image.Pixels + ((size_t)y * target->Image.Width + (size_t)first) * painter->PixelSize;
         if (isPlain)
         {
-            for (int64_t x = first; x <= last; x++, pixel += painter->PixelSize)
+            if (isCovering)
+                FillPixels(pixel, format, (size_t)(last - first + 1), plain);
+            else
             {
-                if (isCovering)
-                    WritePixel(pixel, format, plain);
-                else
+                for (int64_t x = first; x <= last; x++, pixel += painter->PixelSize)
                     BlendPixel(pixel, format, target->Blend, a->Color);
             }
             continue;
@@ -249,22 +337,29 @@ static void DrawTriangle(const Painter* painter, const Corner* a, const Corner* 
         {
             double partB = amountB + stepB * (x - first);
             double partC = amountC + stepC * (x - first);
-            float p = (float)partB, q = (float)partC;
 
-            MixColor color =
-            {
-                a->Color.R + (b->Color.R - a->Color.R) * p + (c->Color.R - a->Color.R) * q,
-                a->Color.G + (b->Color.G - a->Color.G) * p + (c->Color.G - a->Color.G) * q,
-                a->Color.B + (b->Color.B - a->Color.B) * p + (c->Color.B - a->Color.B) * q,
-                a->Color.A + (b->Color.A - a->Color.A) * p + (c->Color.A - a->Color.A) * q
-            };
+            MixVector vector = colorA;
+            if (!isOneColor)
+                vector = AddMix(AddMix(colorA, MultiplyMix(changeB, MakeMix((float)partB))), MultiplyMix(changeC, MakeMix((float)partC)));
 
             if (painter->Source)
             {
-                MixColor texel = SampleTexture(painter, a->U + (b->U - a->U) * partB + (c->U - a->U) * partC, a->V + (b->V - a->V) * partB + (c->V - a->V) * partC);
-                color = (MixColor){ color.R * texel.R, color.G * texel.G, color.B * texel.B, color.A * texel.A };
+                RLColor single;
+                MixVector texel;
+                if (SampleTexture(painter, a->U + (b->U - a->U) * partB + (c->U - a->U) * partC, a->V + (b->V - a->V) * partB + (c->V - a->V) * partC, &single, &texel))
+                {
+                    if (canCopy && single.A == 255)
+                    {
+                        WritePixel(pixel, format, single);
+                        continue;
+                    }
+                    texel = ToMixVector(single);
+                }
+                vector = MultiplyMix(vector, texel);
             }
 
+            MixColor color;
+            StoreMix(&color, vector);
             BlendPixel(pixel, format, target->Blend, color);
         }
     }
@@ -335,7 +430,7 @@ void DrawImageTriangles(const ImageTarget* target, const RLTexture* texture, con
     if (target->Area.w <= 0 || target->Area.h <= 0)
         return;
 
-    Painter painter = { target, texture, source, rlGetPixelFormatSize(target->Image.Format), { 0 } };
+    Painter painter = { target, texture, source, GetPixelSize(target->Image.Format), source ? GetPixelSize(source->Format) : 0, { 0 } };
 
     for (uint32_t i = 0; i + 2 < indexCount; i += 3)
     {

@@ -26,6 +26,8 @@ STAGES = [
     ("LitBoneMesh", "LitBoneMeshMain", "vs_6_0"),
     ("Fragment", "FragmentMain", "ps_6_0"),
     ("Cutout", "CutoutMain", "ps_6_0"),
+    ("Mipmap", "MipmapMain", "ps_6_0"),
+    ("MipmapCutout", "MipmapCutoutMain", "ps_6_0"),
     ("Lit", "LitMain", "ps_6_0"),
     ("LitCutout", "LitCutoutMain", "ps_6_0"),
 ]

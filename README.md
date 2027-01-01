@@ -58,6 +58,25 @@ int main(void)
 }
 ```
 
+Examples
+--------
+`examples` has 180 small programs. Most of them show one thing that raylib also has an example for, but they are written new for reylib.
+
+| Folder | Programs | What they are about |
+| --- | --- | --- |
+| `core` | 37 | The window, input, cameras, time, saving |
+| `shapes` | 38 | Everything that is drawn without a texture |
+| `textures` | 30 | Images and textures |
+| `text` | 14 | Fonts, typing, text that fits into a box |
+| `models` | 24 | 3D, meshes, animation |
+| `shaders` | 25 | Custom shaders, shadows, effects for the whole picture |
+| `audio` | 8 | Sounds, music, sound that is calculated |
+| `basic`, `basic_3d`, `model_viewer`, `shaders/shaders.c` | 4 | Larger ones |
+
+All of them are in the Visual Studio solution and the makefiles that premake creates, in the group `examples`. The name of the program is the folder and the file, so `examples/core/input_keys.c` becomes `core_input_keys`. To build only one of them, use `make -C build core_input_keys`. To add one, put a `.c` file into one of these folders and run premake again.
+
+They need no other files, pictures and sounds are made in code. The only exceptions are two that show `resources/parrots.png`, which is copied next to the programs. Some in `text` use a font of the system. What the keys do is written in the window. `examples/examples.h` has a few helpers for them, such as buttons and random numbers, that are not part of reylib.
+
 The window
 ----------
 The `RLWF_` flags that start the app can also be changed while it runs. Everything about the window and the monitors is in `reylib_display.h`.
@@ -351,7 +370,7 @@ rlDestroyShader(gray);
 - For an effect on the whole picture, draw it to a render target first, and then the texture of that with the shader.
 - One compiled shader works with Direct3D 12, Vulkan and Metal.
 
-`examples/shaders` has water, things that dissolve, and an old television.
+`examples/shaders/shaders.c` has water, things that dissolve, and an old television. The other programs in that folder each show one shader, for example fog, shadows, normal maps or a toon look.
 
 Sound and music
 ---------------

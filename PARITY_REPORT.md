@@ -12,7 +12,7 @@ First reviewed 2026-12-30 at commit `c831297`, against raylib **6.2** (`raylib.h
 
 ## 1. Build system
 
-`premake5.lua` builds the library, the example and `tests/api_test.cpp`. On Windows it downloads the official SDL 3.4.22 package, checks its SHA-256 and copies `SDL3.dll` beside each program.
+`premake5.lua` builds the library, 180 examples and the tests. On Windows it downloads the official SDL 3.4.22 package, checks its SHA-256 and copies `SDL3.dll` to the folder of the programs.
 
 | Target | Status |
 |---|---|
@@ -182,6 +182,23 @@ Paths are UTF-8 on every system. New loaders should open files with `rlIoOpenFil
 | `reylib_io_shader.h` | `RLShaderData`, `RLShader` | its own format (done) |
 
 `reylib_io_image.h` is the pattern for the others: declarations always, code only where `REYLIB_IO_xxx_IMPLEMENTATION` is defined, and private copies of the libraries it uses. Loaders allocate through `rlMemAlloc`, so the core can free what they produce. Offer from-memory versions too.
+
+### Examples
+
+There are 176 examples in the same categories as those of raylib: core 37, shapes 38, textures 30, text 14, models 24, shaders 25 and audio 8. They show the same features, but the code, pictures and sounds are new. Several have another name, and a few raylib examples that are almost the same became one.
+
+These raylib examples have no counterpart:
+
+| Not there | Why |
+| --- | --- |
+| Touch gestures, VR, dropped files, automation events, custom logging, compute hash, directory files | reylib has no functions for it. `mouse_gestures` and `input_recording` show a part of it with their own code. |
+| Asking before the window closes | A close request can not be cancelled |
+| SDF fonts | Fonts are always loaded as pixels |
+| XM and MOD music, VOX, IQM and M3D models | There is no loader. Music is WAV, MP3 and OGG, models are GLTF, GLB and OBJ. |
+| Compute shaders, deferred rendering, writing the depth in a shader, lightmaps | Shaders have one color target, and vertices one texture coordinate |
+| Reloading shaders while the program runs | Shaders are compiled before, with `tools/make_shader.py` |
+| Loading in a thread | `loading_bar` loads in small steps instead |
+| Examples for rlgl, raygui and other libraries | They are not about raylib itself |
 
 ### Reasonable to leave out
 

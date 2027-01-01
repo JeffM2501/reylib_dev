@@ -18,6 +18,7 @@ typedef struct RLGpuDrawCall
     RLRectangle2F Scissor;
     SDL_GPUCullMode Cull;
     bool HasHoles;              // Can have empty pixels, which must not hide anything in 3D
+    bool HasMipmaps;            // Only for triangles in the batch without a custom shader, the others do not need to know
     uint32_t View;              // Position in the views of the batch, counted from 1. 0 is 2D.
     uint32_t Lights;            // The same for the lights, 0 is without
     uint32_t Shader;            // And for custom shaders with their values
@@ -210,13 +211,19 @@ typedef enum RLGpuDrawKind
 #define SAMPLE_COUNT_OPTIONS 4
 typedef struct RLGpuPipelines
 {
-    SDL_GPUGraphicsPipeline* Items[RLBM_MAX][SAMPLE_COUNT_OPTIONS][DEPTH_MODES][3][2][DRAW_KINDS];
+    SDL_GPUGraphicsPipeline* Items[RLBM_MAX][SAMPLE_COUNT_OPTIONS][DEPTH_MODES][3][2][2][DRAW_KINDS];
 }RLGpuPipelines;
 
 static RLGpuPipelines Pipelines = { 0 };        // Custom shaders have their own
 static RLGpuShader* FirstShader = NULL;
 static SDL_GPUSampler* Samplers[2][3] = { 0 };    // One for each RLTextureFilter and RLTextureWrap
 static SDL_GPUTexture* WhiteTexture = NULL;
+
+// Textures that change in every frame use the same buffer again, as making a new one takes long.
+// Larger ones get their own, so that this does not keep much memory.
+#define MAX_KEPT_UPLOAD (16 * 1024 * 1024)
+static SDL_GPUTransferBuffer* UploadBuffer = NULL;
+static uint32_t UploadBufferSize = 0;
 
 // With antialiasing everything for the window is drawn to this texture, which has several samples per pixel.
 // The GPU then writes their average to the real target.
@@ -274,6 +281,8 @@ typedef enum RLGpuOwnShader
 
     SHADER_FRAGMENT,
     SHADER_CUTOUT,          // What is fully transparent does not count as drawn
+    SHADER_MIPMAP,          // Slower, and only needed for textures with mipmaps
+    SHADER_MIPMAP_CUTOUT,
     SHADER_LIT,
     SHADER_LIT_CUTOUT
 }RLGpuOwnShader;
@@ -296,6 +305,8 @@ static SDL_GPUShader* CreateShader(RLGpuOwnShader shader)
         { "LitBoneMeshMain", rl2DLitBoneMeshDxil, sizeof(rl2DLitBoneMeshDxil), rl2DLitBoneMeshSpirv, sizeof(rl2DLitBoneMeshSpirv) },
         { "FragmentMain", rl2DFragmentDxil, sizeof(rl2DFragmentDxil), rl2DFragmentSpirv, sizeof(rl2DFragmentSpirv) },
         { "CutoutMain", rl2DCutoutDxil, sizeof(rl2DCutoutDxil), rl2DCutoutSpirv, sizeof(rl2DCutoutSpirv) },
+        { "MipmapMain", rl2DMipmapDxil, sizeof(rl2DMipmapDxil), rl2DMipmapSpirv, sizeof(rl2DMipmapSpirv) },
+        { "MipmapCutoutMain", rl2DMipmapCutoutDxil, sizeof(rl2DMipmapCutoutDxil), rl2DMipmapCutoutSpirv, sizeof(rl2DMipmapCutoutSpirv) },
         { "LitMain", rl2DLitDxil, sizeof(rl2DLitDxil), rl2DLitSpirv, sizeof(rl2DLitSpirv) },
         { "LitCutoutMain", rl2DLitCutoutDxil, sizeof(rl2DLitCutoutDxil), rl2DLitCutoutSpirv, sizeof(rl2DLitCutoutSpirv) }
     };
@@ -376,10 +387,10 @@ static void SetBlendState(SDL_GPUColorTargetBlendState* state, RLBlendMode mode)
 }
 
 // A NULL shader is the one of the library. Returns NULL on failure.
-static SDL_GPUGraphicsPipeline* GetPipeline(const RLGpuShader* shader, RLBlendMode mode, SDL_GPUSampleCount sampleCount, RLGpuDepthMode depthMode, SDL_GPUCullMode cull, bool hasHoles, RLGpuDrawKind kind)
+static SDL_GPUGraphicsPipeline* GetPipeline(const RLGpuShader* shader, RLBlendMode mode, SDL_GPUSampleCount sampleCount, RLGpuDepthMode depthMode, SDL_GPUCullMode cull, bool hasHoles, bool hasMipmaps, RLGpuDrawKind kind)
 {
     RLGpuPipelines* pipelines = shader ? shader->Pipelines : &Pipelines;
-    SDL_GPUGraphicsPipeline** pipeline = &pipelines->Items[mode][sampleCount][depthMode][cull][hasHoles][kind];
+    SDL_GPUGraphicsPipeline** pipeline = &pipelines->Items[mode][sampleCount][depthMode][cull][hasHoles][hasMipmaps][kind];
     if (*pipeline)
         return *pipeline;
 
@@ -391,7 +402,10 @@ static SDL_GPUGraphicsPipeline* GetPipeline(const RLGpuShader* shader, RLBlendMo
 
     static const RLGpuOwnShader vertexShaders[DRAW_KINDS] = { SHADER_VERTEX, SHADER_MESH, SHADER_LIT_MESH, SHADER_BONE_MESH, SHADER_LIT_BONE_MESH };
     SDL_GPUShader* vertexShader = shader ? shader->Stages[!isMesh ? RLSS_VERTEX : hasBones ? RLSS_BONE_MESH : RLSS_MESH] : CreateShader(vertexShaders[kind]);
-    SDL_GPUShader* fragmentShader = shader ? shader->Stages[RLSS_PIXEL] : CreateShader(isLit ? (isCutout ? SHADER_LIT_CUTOUT : SHADER_LIT) : isCutout ? SHADER_CUTOUT : SHADER_FRAGMENT);
+    RLGpuOwnShader pixelShader = isLit ? SHADER_LIT : hasMipmaps ? SHADER_MIPMAP : SHADER_FRAGMENT;
+    if (isCutout)
+        pixelShader = isLit ? SHADER_LIT_CUTOUT : hasMipmaps ? SHADER_MIPMAP_CUTOUT : SHADER_CUTOUT;
+    SDL_GPUShader* fragmentShader = shader ? shader->Stages[RLSS_PIXEL] : CreateShader(pixelShader);
 
     if (vertexShader && fragmentShader)
     {
@@ -478,7 +492,7 @@ static SDL_GPUGraphicsPipeline* GetPipeline(const RLGpuShader* shader, RLBlendMo
 
 static void ReleasePipelines(RLGpuPipelines* pipelines)
 {
-    SDL_GPUGraphicsPipeline** all = &pipelines->Items[0][0][0][0][0][0];
+    SDL_GPUGraphicsPipeline** all = &pipelines->Items[0][0][0][0][0][0][0];
     for (size_t i = 0; i < sizeof(RLGpuPipelines) / sizeof(*all); i++)
     {
         if (all[i])
@@ -605,7 +619,7 @@ bool rlGpuInit(SDL_Window* window, bool vsync, bool antialiasing)
 
     WindowSampleCount = antialiasing ? GetSupportedSampleCount(SDL_GPU_SAMPLECOUNT_4) : SDL_GPU_SAMPLECOUNT_1;
 
-    if (!GetPipeline(NULL, RLBM_ALPHA, WindowSampleCount, DEPTH_NONE, SDL_GPU_CULLMODE_NONE, true, DRAW_BATCH) || !CreateDefaultResources())
+    if (!GetPipeline(NULL, RLBM_ALPHA, WindowSampleCount, DEPTH_NONE, SDL_GPU_CULLMODE_NONE, true, false, DRAW_BATCH) || !CreateDefaultResources())
     {
         rlGpuShutdown();
         return false;
@@ -770,6 +784,8 @@ void rlGpuShutdown(void)
         SDL_ReleaseGPUBuffer(rlGpuState.Device, Batch.BoneBuffer);
     if (Batch.TransferBuffer)
         SDL_ReleaseGPUTransferBuffer(rlGpuState.Device, Batch.TransferBuffer);
+    if (UploadBuffer)
+        SDL_ReleaseGPUTransferBuffer(rlGpuState.Device, UploadBuffer);
 
     if (rlGpuState.Window)
         SDL_ReleaseWindowFromGPUDevice(rlGpuState.Device, rlGpuState.Window);
@@ -794,6 +810,8 @@ void rlGpuShutdown(void)
     CurrentTarget = (RLGpuTarget){ 0 };
     CurrentTargetSource = NULL;
     WhiteTexture = NULL;
+    UploadBuffer = NULL;
+    UploadBufferSize = 0;
     MultisampleTexture = NULL;
     MultisampleWidth = 0;
     MultisampleHeight = 0;
@@ -1274,6 +1292,7 @@ static RLGpuDrawCall* GetDrawCall(const RLTexture* source, SDL_GPUCullMode cull,
         call.Scissor = State.Scissor;
         call.Cull = cull;
         call.HasHoles = mesh ? texture != WhiteTexture : cull == SDL_GPU_CULLMODE_NONE;
+        call.HasMipmaps = !mesh && shader == 0 && source && source->MipmapCount > 1;
         call.View = view;
         call.Lights = lights;
         call.Shader = shader;
@@ -1726,7 +1745,7 @@ static void RenderPass(SDL_GPUCommandBuffer* commands, const RLGpuPass* pass, ui
 
             RLGpuDepthMode depthMode = !target->Depth ? DEPTH_NONE : call->View > 0 ? DEPTH_TEST : DEPTH_IGNORE;
             RLGpuDrawKind kind = !call->MeshVertices ? DRAW_BATCH : call->MeshBones ? (call->IsLit ? DRAW_LIT_BONE_MESH : DRAW_BONE_MESH) : call->IsLit ? DRAW_LIT_MESH : DRAW_MESH;
-            SDL_GPUGraphicsPipeline* pipeline = GetPipeline(call->Shader > 0 ? Batch.Shaders[call->Shader - 1].Shader : NULL, call->Blend, target->SampleCount, depthMode, call->Cull, call->HasHoles, kind);
+            SDL_GPUGraphicsPipeline* pipeline = GetPipeline(call->Shader > 0 ? Batch.Shaders[call->Shader - 1].Shader : NULL, call->Blend, target->SampleCount, depthMode, call->Cull, call->HasHoles, call->HasMipmaps, kind);
             if (!pipeline)
                 continue;
 
@@ -1876,47 +1895,107 @@ void rlGpuPresent(void)
     IsDepthKept = false;
 }
 
+// Exactly (value * alpha + 127) / 255, but faster
+static inline uint8_t MultiplyByAlpha(uint32_t value, uint32_t alpha)
+{
+    uint32_t product = value * alpha + 128;
+    return (uint8_t)((product + (product >> 8)) >> 8);
+}
+
 // GPUs have no 3 channel textures, so everything is sent as RGBA.
 // The colors are multiplied by the alpha, see SetBlendState. This also keeps the colors
 // of transparent pixels from showing at the edges when a texture is scaled.
 static void CopyPixelsForGpu(uint8_t* destination, const RLImage* image)
 {
     const uint8_t* source = (const uint8_t*)image->Pixels;
-    size_t pixelCount = (size_t)image->Width * image->Height;
+    const uint8_t* end = source + (size_t)image->Width * image->Height * rlGetPixelFormatSize(image->Format);
 
-    bool isGray = image->Format == RLPF_GRAY8 || image->Format == RLPF_GRAY_ALPHA8;
-    uint32_t pixelSize = rlGetPixelFormatSize(image->Format);
-
-    for (size_t i = 0; i < pixelCount; i++)
+    // Every pixel is written at once, as this memory can be slow to write to
+    uint8_t pixel[4];
+    switch (image->Format)
     {
-        uint32_t alpha = 255;
-        if (image->Format == RLPF_GRAY_ALPHA8)
-            alpha = source[1];
-        else if (image->Format == RLPF_RGBA8)
-            alpha = source[3];
+    case RLPF_RGBA8:
+        while (source < end)
+        {
+            // Most pixels are opaque, and stay the same
+            const uint8_t* first = source;
+            while (source < end && source[3] == 255)
+                source += 4;
+            SDL_memcpy(destination, first, (size_t)(source - first));
+            destination += source - first;
 
-        for (int channel = 0; channel < 3; channel++)
-            destination[channel] = (uint8_t)((source[isGray ? 0 : channel] * alpha + 127) / 255);
-        destination[3] = (uint8_t)alpha;
+            for (; source < end && source[3] != 255; source += 4, destination += 4)
+            {
+                pixel[0] = MultiplyByAlpha(source[0], source[3]);
+                pixel[1] = MultiplyByAlpha(source[1], source[3]);
+                pixel[2] = MultiplyByAlpha(source[2], source[3]);
+                pixel[3] = source[3];
+                SDL_memcpy(destination, pixel, 4);
+            }
+        }
+        break;
 
-        destination += 4;
-        source += pixelSize;
+    case RLPF_RGB8:
+        pixel[3] = 255;
+        for (; source < end; source += 3, destination += 4)
+        {
+            pixel[0] = source[0];
+            pixel[1] = source[1];
+            pixel[2] = source[2];
+            SDL_memcpy(destination, pixel, 4);
+        }
+        break;
+
+    case RLPF_GRAY_ALPHA8:
+        for (; source < end; source += 2, destination += 4)
+        {
+            pixel[0] = pixel[1] = pixel[2] = MultiplyByAlpha(source[0], source[1]);
+            pixel[3] = source[1];
+            SDL_memcpy(destination, pixel, 4);
+        }
+        break;
+
+    default:
+        pixel[3] = 255;
+        for (; source < end; source++, destination += 4)
+        {
+            pixel[0] = pixel[1] = pixel[2] = source[0];
+            SDL_memcpy(destination, pixel, 4);
+        }
+        break;
     }
 }
 
+static SDL_GPUTransferBuffer* CreateUploadBuffer(uint32_t size)
+{
+    SDL_GPUTransferBufferCreateInfo info = { 0 };
+    info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+    info.size = size;
+    return SDL_CreateGPUTransferBuffer(rlGpuState.Device, &info);
+}
+
+static SDL_GPUTransferBuffer* GetKeptUploadBuffer(uint32_t size)
+{
+    if (UploadBuffer && size <= UploadBufferSize)
+        return UploadBuffer;
+
+    if (UploadBuffer)
+        SDL_ReleaseGPUTransferBuffer(rlGpuState.Device, UploadBuffer);
+    UploadBuffer = CreateUploadBuffer(size);
+    UploadBufferSize = UploadBuffer ? size : 0;
+    return UploadBuffer;
+}
+
 // Fills a part of the texture as large as the image, and makes the mipmaps again if there are any
-static bool UploadPixels(SDL_GPUTexture* texture, const RLImage* image, uint32_t x, uint32_t y, bool hasMipmaps)
+static bool UploadPixels(SDL_GPUTexture* texture, const RLImage* image, uint32_t x, uint32_t y, bool hasMipmaps, bool isUpdate)
 {
     uint64_t uploadSize = (uint64_t)image->Width * image->Height * 4;
     if (uploadSize == 0 || uploadSize > UINT32_MAX)
         return false;
 
-    SDL_GPUTransferBufferCreateInfo transferInfo = { 0 };
-    transferInfo.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-    transferInfo.size = (uint32_t)uploadSize;
-
-    SDL_GPUTransferBuffer* transfer = SDL_CreateGPUTransferBuffer(rlGpuState.Device, &transferInfo);
-    uint8_t* mapped = transfer ? (uint8_t*)SDL_MapGPUTransferBuffer(rlGpuState.Device, transfer, false) : NULL;
+    bool isKept = isUpdate && uploadSize <= MAX_KEPT_UPLOAD;
+    SDL_GPUTransferBuffer* transfer = isKept ? GetKeptUploadBuffer((uint32_t)uploadSize) : CreateUploadBuffer((uint32_t)uploadSize);
+    uint8_t* mapped = transfer ? (uint8_t*)SDL_MapGPUTransferBuffer(rlGpuState.Device, transfer, isKept) : NULL;
 
     bool uploaded = false;
     if (mapped)
@@ -1949,7 +2028,7 @@ static bool UploadPixels(SDL_GPUTexture* texture, const RLImage* image, uint32_t
         }
     }
 
-    if (transfer)
+    if (transfer && !isKept)
         SDL_ReleaseGPUTransferBuffer(rlGpuState.Device, transfer);
 
     return uploaded;
@@ -1986,7 +2065,7 @@ SDL_GPUTexture* rlGpuCreateTexture(const RLImage* image, bool hasMipmaps, uint32
     if (!texture)
         return NULL;
 
-    if (!UploadPixels(texture, image, 0, 0, levels > 1))
+    if (!UploadPixels(texture, image, 0, 0, levels > 1, false))
     {
         SDL_ReleaseGPUTexture(rlGpuState.Device, texture);
         return NULL;
@@ -2088,7 +2167,7 @@ bool rlGpuUpdateTexture(const RLTexture* texture, const RLImage* image, uint32_t
         return false;
 
     ForgetReadTexture((SDL_GPUTexture*)texture->Texture);
-    return UploadPixels((SDL_GPUTexture*)texture->Texture, image, x, y, texture->MipmapCount > 1);
+    return UploadPixels((SDL_GPUTexture*)texture->Texture, image, x, y, texture->MipmapCount > 1, true);
 }
 
 // Copies pixels of the GPU to an image, and undoes that the colors were multiplied by the alpha
@@ -2101,6 +2180,18 @@ static void CopyPixelsFromGpu(const RLImage* image, const uint8_t* source, bool 
     {
         uint32_t colors[3] = { source[isBlueFirst ? 2 : 0], source[1], source[isBlueFirst ? 0 : 2] };
         uint32_t alpha = image->Format == RLPF_RGBA8 ? source[3] : 255;
+
+        // Most pixels are opaque, and stay the same
+        if (alpha == 255)
+        {
+            destination[0] = (uint8_t)colors[0];
+            destination[1] = (uint8_t)colors[1];
+            destination[2] = (uint8_t)colors[2];
+            destination += 3;
+            if (image->Format == RLPF_RGBA8)
+                *destination++ = 255;
+            continue;
+        }
 
         for (int channel = 0; channel < 3; channel++)
             *destination++ = (uint8_t)(alpha > 0 ? SDL_min((colors[channel] * 255 + alpha / 2) / alpha, 255) : 0);
@@ -2358,7 +2449,7 @@ static bool CreateShaderStages(RLGpuShader* shader, const RLShaderData* data)
     }
 
     // Direct3D only looks at the code now. It is better to know here than when something is drawn.
-    return GetPipeline(shader, RLBM_ALPHA, WindowSampleCount, DEPTH_NONE, SDL_GPU_CULLMODE_NONE, true, DRAW_BATCH) != NULL;
+    return GetPipeline(shader, RLBM_ALPHA, WindowSampleCount, DEPTH_NONE, SDL_GPU_CULLMODE_NONE, true, false, DRAW_BATCH) != NULL;
 }
 
 RLGpuShader* rlGpuCreateShader(const RLShaderData* data)
