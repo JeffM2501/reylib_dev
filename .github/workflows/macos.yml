@@ -1,0 +1,58 @@
+# Builds reylib on a Mac and runs the tests there, with Metal
+name: macOS
+
+on:
+  push:
+    branches: [main, macos-test]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SDL3 and premake
+        run: |
+          brew install sdl3 pkgconf
+          curl -fsSL https://github.com/premake/premake-core/releases/download/v5.0.0/premake-5.0.0-macosx.tar.gz | tar xz
+          ./premake5 --version
+          pkg-config --modversion sdl3
+
+      - name: Build
+        run: |
+          ./premake5 gmake
+          make -C build -j4 config=debug_arm64
+
+      - name: Maths test
+        if: ${{ !cancelled() }}
+        run: cd bin/ARM64/Debug && ./math_test
+
+      - name: API test
+        if: ${{ !cancelled() }}
+        run: cd bin/ARM64/Debug && ./api_test
+
+      - name: Compile every Metal shader
+        if: ${{ !cancelled() }}
+        run: |
+          cat > shaders.py <<'PY'
+          import pathlib, re, struct, subprocess, sys
+          failed = 0
+          for header in sorted([*pathlib.Path("examples/shaders").glob("*.h"), *pathlib.Path("tests/shaders").glob("*.h"), pathlib.Path("src/shaders/reylib_shaders_2d.h")]):
+              for name, body in re.findall(r"(\w+)\[\] =\s*\{(.*?)\};", header.read_text(), re.S):
+                  numbers = re.findall(r"0x([0-9a-f]+)", body)
+                  data = b"".join(bytes.fromhex(n) if len(n) == 2 else struct.pack("<I", int(n, 16)) for n in numbers)
+                  if b"metal_stdlib" not in data:
+                      continue
+                  pathlib.Path("one.metal").write_bytes(data.rstrip(b"\0"))
+                  result = subprocess.run(["xcrun", "-sdk", "macosx", "metal", "-c", "one.metal", "-o", "one.air"], capture_output=True, text=True)
+                  print("ok  " if result.returncode == 0 else "FAIL", header.name, name, result.stderr)
+                  failed += result.returncode != 0
+          sys.exit(failed)
+          PY
+          python3 shaders.py
